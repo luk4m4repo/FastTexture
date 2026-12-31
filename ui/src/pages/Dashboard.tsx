@@ -256,8 +256,9 @@ function NewRunDialog({ open, onClose, providerFlags }: NewRunProps) {
                 value={pbrProvider}
                 onChange={(e) => setPbrProvider(e.target.value)}
               >
-                <option value="derived">derived — deterministic fallback (free, always available)</option>
-                <option value="fal">fal PATINA — hosted PBR (requires FAL_KEY)</option>
+                <option value="derived">derived - deterministic fallback (free, always available)</option>
+                <option value="image">image - same API provider as views (AI PBR map sheet, 1 paid call/view)</option>
+                <option value="fal">fal PATINA - hosted PBR (requires FAL_KEY)</option>
               </select>
             </div>
 

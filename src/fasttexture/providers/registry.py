@@ -13,6 +13,7 @@ from .image.opencode import OpencodeImageProvider
 from .image.web_manual import WebManualImageProvider
 from .pbr.derived import DerivedPBRProvider
 from .pbr.fal_patina import FalPatinaPBR
+from .pbr.image_ai import ImageAiPBR
 
 IMAGE_PROVIDERS: dict[str, Callable[[], ImageProvider]] = {
     "gemini": GeminiImageProvider,
@@ -23,6 +24,7 @@ IMAGE_PROVIDERS: dict[str, Callable[[], ImageProvider]] = {
 
 PBR_PROVIDERS: dict[str, Callable[[], PBRProvider]] = {
     "derived": DerivedPBRProvider,
+    "image": ImageAiPBR,
     "fal": FalPatinaPBR,
 }
 

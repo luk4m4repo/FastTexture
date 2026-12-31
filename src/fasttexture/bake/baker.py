@@ -84,7 +84,13 @@ class _ViewSources:
                 if name == "basecolor":
                     continue
                 p = run_root / ch.path
-                if p.exists():
+                if not p.exists():
+                    continue
+                if name == "normal":
+                    # keep RGB so tangent normals can be reconstructed
+                    self.channels[name] = np.asarray(
+                        Image.open(p).convert("RGB"), np.float32) / 255.0
+                else:
                     self.channels[name] = _load_channel(p)
 
     def gen_coords(self, x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -293,19 +299,27 @@ def run_bake(store, doc: RunDoc) -> BakeVersion:
         sel = w > 0
         if not sel.any():
             continue
-        norm_path = run_root / "view_packets" / rec.name / "normal.png"
-        if not norm_path.exists():
-            continue
         cam = _camera_for(rec, cams)
         right, up, forward, _c, _h = camera_frame(cam)
-        nv_img = _load_rgb(norm_path).astype(np.float32) / 255.0 * 2.0 - 1.0
-        # The guide normal.png lives in clay res (e.g. 512), so sample it with
-        # clay coordinates — not the generated-image coordinates.
         x, y, _d = project(P, cam, clay_res)
-        nv = sample_bilinear(nv_img, x, y)
+        nv_pbr = src.channels.get("normal")
+        if isinstance(nv_pbr, np.ndarray) and nv_pbr.ndim == 3:
+            # PBR normal map (derived guide resized, or AI-generated sheet):
+            # lives in the generated-image frame, scaled to its own resolution.
+            xg, yg = src.gen_coords(x[sel], y[sel])
+            factor = nv_pbr.shape[1] / max(src.image.shape[1], 1)
+            nv = sample_bilinear(nv_pbr, xg * factor, yg * factor) * 2.0 - 1.0
+        else:
+            norm_path = run_root / "view_packets" / rec.name / "normal.png"
+            if not norm_path.exists():
+                continue
+            nv_img = _load_rgb(norm_path).astype(np.float32) / 255.0 * 2.0 - 1.0
+            # The guide normal.png lives in clay res (e.g. 512), so sample it
+            # with clay coordinates — not generated-image coordinates.
+            nv = sample_bilinear(nv_img, x[sel], y[sel])
         nw = (nv[:, 0:1] * right[None, :] + nv[:, 1:2] * up[None, :]
               + nv[:, 2:3] * (-forward)[None, :])
-        nworld[sel] += w[sel][:, None] * nw[sel]
+        nworld[sel] += w[sel][:, None] * nw
         nsum[sel] += w[sel]
     nlen = np.linalg.norm(nworld, axis=1, keepdims=True)
     nlen[nlen < 1e-9] = 1.0

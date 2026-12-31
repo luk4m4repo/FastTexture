@@ -64,6 +64,7 @@ def run_pbr_for_view(store, doc: RunDoc, view: ViewRecord, *, force: bool = Fals
         guide_paths=guides,
         materials=materials,
         seed=doc.settings.seed,
+        meta={"image_provider": doc.settings.provider.value, "run_id": doc.run_id},
     )
 
     provider_name = doc.settings.pbr_provider.value
@@ -74,20 +75,25 @@ def run_pbr_for_view(store, doc: RunDoc, view: ViewRecord, *, force: bool = Fals
     paid = False
     cost = 0.0
 
-    if provider_name == "fal":
+    if provider_name in {"fal", "image"}:
         try:
-            provider = get_pbr_provider("fal")
+            provider = get_pbr_provider(provider_name)
             if not provider.available():
-                raise ProviderError("fal: no FAL_KEY configured", provider="fal")
+                label = "fal" if provider_name == "fal" else "image"
+                raise ProviderError(
+                    "fal: no FAL_KEY configured" if provider_name == "fal"
+                    else "image PBR: no API image provider configured",
+                    provider=label,
+                )
             result = provider.generate(req)
             channels_np.update(result.channels)
             provenance = result.provenance
             paid, cost = result.paid, result.cost_usd
         except ProviderError as exc:
             fallback_used = True
-            warnings.append(f"fal PBR failed ({sanitize(exc.message)}); using derived fallback")
+            warnings.append(f"{provider_name} PBR failed ({sanitize(exc.message)}); using derived fallback")
             store.add_error(doc, stage=f"pbr:{view.name}", message=exc.message,
-                            provider="fal", fallback="derived")
+                            provider=provider_name, fallback="derived")
 
     # fill anything missing (or everything, on failure) from the derived provider
     missing = [c for c in REQUIRED_CHANNELS if c not in channels_np]

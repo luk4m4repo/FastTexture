@@ -612,6 +612,7 @@ export default function Inspector({ run }: Props) {
               onChange={(e) => setPbrProvider(e.target.value)}
             >
               <option value="derived">derived — free local heuristics</option>
+              <option value="image">image — same API provider as views (AI PBR map sheet, 1 paid call/view)</option>
               <option value="fal">fal — hosted PATINA (needs FAL_KEY, paid per view)</option>
             </select>
           </div>

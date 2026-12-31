@@ -65,6 +65,7 @@ class ImageProviderName(StrEnum):
 
 class PBRProviderName(StrEnum):
     DERIVED = "derived"
+    IMAGE = "image"   # same image provider/key as the views (AI PBR map sheet)
     FAL = "fal"
 
 

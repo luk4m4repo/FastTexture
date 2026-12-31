@@ -596,7 +596,7 @@ class RunController:
                            and not (v.note or "").startswith("pbr_failed")), None)
             if target is None:
                 break
-            if doc.settings.pbr_provider == PBRProviderName.FAL:
+            if doc.settings.pbr_provider in {PBRProviderName.FAL, PBRProviderName.IMAGE}:
                 budgets.check(doc, paid=True)
             self.store.log(doc, f"Computing PBR for {target.name} via "
                                 f"{doc.settings.pbr_provider.value}…")
@@ -616,7 +616,7 @@ class RunController:
             self.store.log(doc, f"PBR for {target.name} done via {rec.provider}{note}")
 
         done = sum(1 for v in doc.views if v.pbr)
-        if failed and doc.settings.pbr_provider == PBRProviderName.FAL:
+        if failed and doc.settings.pbr_provider in {PBRProviderName.FAL, PBRProviderName.IMAGE}:
             # Do not batch through paid failures blindly; let the user inspect.
             return (f"PBR done for {done} view(s); failed: {', '.join(failed)} — "
                     "check errors, then next to continue")
