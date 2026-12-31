@@ -4,6 +4,7 @@
 
 import type {
   AppSettingsData,
+  GalleryItem,
   HealthInfo,
   ProvidersStatus,
   Run,
@@ -174,6 +175,11 @@ export const api = {
 
   webJobs: (id: string) =>
     request<unknown>(`/api/runs/${encodeURIComponent(id)}/web_jobs`),
+
+  gallery: (id: string) =>
+    request<{ items: GalleryItem[]; count: number }>(
+      `/api/runs/${encodeURIComponent(id)}/gallery`,
+    ),
 
   /**
    * Open the SSE progress stream. Returns null when the browser cannot

@@ -72,6 +72,7 @@ class SettingsBody(BaseModel):
     pbr_provider: str | None = None
     seed: int | None = None
     bake: dict[str, Any] | None = None
+    max_paid_calls: int | None = Field(default=None, ge=0, le=500)
 
 
 class ActionBody(BaseModel):
@@ -253,6 +254,13 @@ def create_app() -> FastAPI:
         run_md = store.dir / "RUN.md"
         data["run_md"] = run_md.read_text(encoding="utf-8") if run_md.exists() else ""
         return data
+
+    @app.get("/api/runs/{run_id}/gallery")
+    async def get_gallery(run_id: str) -> dict[str, Any]:
+        from ..core.gallery import build_gallery
+
+        store = _store(run_id)
+        return build_gallery(store.dir, store.load())
 
     @app.put("/api/runs/{run_id}/art_direction", dependencies=[Depends(check_token)])
     async def put_art_direction(run_id: str, body: ArtDirectionBody) -> dict[str, Any]:

@@ -79,10 +79,15 @@ class _ViewSources:
                     self.channels[name] = _load_channel(p)
 
     def gen_coords(self, x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Clay-space pixel coords → generated-image pixel coords."""
-        s = self.reg_scale * self.gen_scale
-        return (self.reg_off[0] * self.gen_scale + s * x,
-                self.reg_off[1] * self.gen_scale + s * y)
+        """Clay-space pixel coords → generated-image pixel coords.
+
+        Registration already reports ``scale``/``offset`` in generated-image
+        pixels per clay-space pixel (res_ratio is baked into ``scale``), so do
+        not multiply by ``gen_scale`` again.  Silhouette-locked images live in
+        clay pixel space (scale 1, offset 0) and map identically.
+        """
+        s = self.reg_scale
+        return (self.reg_off[0] + s * x, self.reg_off[1] + s * y)
 
 
 def run_bake(store, doc: RunDoc) -> BakeVersion:

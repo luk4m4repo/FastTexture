@@ -3,6 +3,7 @@ import ActionButton from '../components/ActionButton';
 import ArtifactImage from '../components/ArtifactImage';
 import AtlasGrid, { atlasEntries } from '../components/AtlasGrid';
 import EmptyState from '../components/EmptyState';
+import GalleryTab from '../components/GalleryTab';
 import LogList from '../components/LogList';
 import ModelViewer, { type ViewerMode } from '../components/ModelViewer';
 import StatusBadge from '../components/StatusBadge';
@@ -764,15 +765,16 @@ export default function PreviewPanel({ run }: Props) {
   const logCount = (run.logs ?? []).length;
 
   const tabs: TabDef[] = [
+    { id: 'gallery', label: 'Gallery', icon: '⊞', badge: viewCount > 0 ? <span className="tab-count">{viewCount}</span> : undefined },
     { id: 'model', label: '3D model', icon: '⬡' },
     { id: 'compare', label: 'Iterations', icon: '◧' },
-    { id: 'views', label: 'Views', icon: '▤', badge: viewCount > 0 ? <span className="tab-count">{viewCount}</span> : undefined },
+    { id: 'views', label: 'Views', icon: '▤' },
     { id: 'atlas', label: 'UV atlas', icon: '▦', badge: mapCount > 0 ? <span className="tab-count">{mapCount}</span> : undefined },
     { id: 'coverage', label: 'Coverage', icon: '◉' },
     { id: 'logs', label: 'Logs', icon: '≡', badge: logCount > 0 ? <span className="tab-count">{logCount}</span> : undefined },
   ];
 
-  const active = tabs.some((t) => t.id === previewTab) ? previewTab : 'model';
+  const active = tabs.some((t) => t.id === previewTab) ? previewTab : 'gallery';
 
   return (
     <div className="preview-panel">
@@ -790,6 +792,7 @@ export default function PreviewPanel({ run }: Props) {
         aria-labelledby={`tab-${active}`}
         tabIndex={0}
       >
+        {active === 'gallery' && <GalleryTab run={run} />}
         {active === 'model' && <ModelTab run={run} />}
         {active === 'compare' && <CompareTab run={run} />}
         {active === 'views' && <ViewsTab run={run} />}

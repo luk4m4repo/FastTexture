@@ -81,7 +81,7 @@ export const useStore = create<AppState>((set, get) => ({
   selectedNodeId: null,
   selectedViewId: null,
   selectedMap: null,
-  previewTab: 'model',
+  previewTab: 'gallery',
   focusVersion: null,
 
   toasts: [],

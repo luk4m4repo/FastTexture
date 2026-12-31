@@ -66,6 +66,27 @@ export interface BakeVersion {
   [key: string]: unknown;
 }
 
+export interface GalleryItem {
+  id: string;
+  kind: 'style_sheet' | 'view' | string;
+  group: string;
+  view: string;
+  version: number;
+  label: string;
+  image: string;
+  locked?: string | null;
+  prompt: string;
+  refs: string[];
+  provenance?: Record<string, unknown>;
+  registration?: Record<string, unknown> | null;
+  status?: string | null;
+  active?: boolean;
+  stale?: boolean;
+  clay?: string | null;
+  overlay?: string | null;
+  created_at?: string;
+}
+
 export interface LogEntryLike {
   ts?: string;
   time?: string;
@@ -97,7 +118,13 @@ export interface Run {
   created_at?: string;
   updated_at?: string;
   seed?: number | string;
-  budget?: number;
+  budget?: number | {
+    max_paid_calls?: number;
+    paid_calls?: number;
+    cost_usd?: number;
+    max_cost_usd?: number;
+    [key: string]: unknown;
+  };
   active_action?: string | null;
   active_action_started_at?: number | null;
   active_action_events_after?: number | null;

@@ -484,18 +484,35 @@ class RunController:
     def _gen_view(self, doc: RunDoc, view: ViewRecord, *, role: str) -> str:
         art = prompts.read_art_direction(self.dir, doc.art_direction_path)
         overlap = self._best_overlap(doc, view)
-        prompt = prompts.view_prompt(art, view.name,
-                                     overlap_view=overlap.name if overlap else None)
-        refs: list[Path] = []
+        # Look reference: the matching panel cropped from the style sheet (a
+        # full 10-panel collage biases the model toward redrawing a collage).
+        style_ref: Path | None = None
         if doc.style_sheet and (self.dir / doc.style_sheet).exists():
-            refs.append(self.dir / doc.style_sheet)
+            style_path = self.dir / doc.style_sheet
+            crop = prompts.style_panel_crop(
+                style_path,
+                self.dir / "view_packets" / view.name / "style_ref.png",
+                view.index, len(doc.views),
+            )
+            style_ref = crop or style_path
+        prompt = prompts.view_prompt(
+            art, view.name,
+            overlap_view=overlap.name if overlap else None,
+            has_style_ref=style_ref is not None,
+        )
+        # The clay render comes FIRST: it is the authoritative geometry guide.
+        refs: list[Path] = []
         clay = self.dir / "view_packets" / view.name / "clay.png"
         if clay.exists():
             refs.append(clay)
-        if doc.refs:
-            refs.append(self.dir / doc.refs[0])
+        elif style_ref is not None:
+            refs.append(style_ref)
+        if clay.exists() and style_ref is not None:
+            refs.append(style_ref)
         if overlap and overlap.generated:
             refs.append(self.dir / overlap.generated)
+        if doc.refs:
+            refs.append(self.dir / doc.refs[0])
 
         meta = {"kind": "view", "view": view.name, "run_root": str(self.dir),
                 "run_id": self.run_id, "role": role,
@@ -531,12 +548,40 @@ class RunController:
                f" (IoU {view.registration.iou:.3f})" if view.registration else f"view {view.name} generated"
 
     def _register(self, doc: RunDoc, view: ViewRecord) -> RegistrationResult:
+        from ..pipeline.registration import lock_view_to_clay
+
         mask = self.dir / "view_packets" / view.name / "mask.png"
         overlay = self.dir / "view_packets" / view.name / "registration_overlay.png"
-        reg = register_view(self.dir / view.generated, mask, overlay_path=overlay,
+        raw_rel = view.generated
+        reg = register_view(self.dir / raw_rel, mask, overlay_path=overlay,
                             view_name=view.name)
         reg.overlay = rel_to(self.dir, overlay)
-        view.registration = reg
+        reg.params["raw_generated"] = raw_rel
+        reg.params["raw_iou"] = reg.iou
+
+        # Silhouette lock: warp the generation into clay space and snap it to
+        # the exact clay mask. Accepted/review views use the locked image
+        # (identity-aligned); rejected views keep the raw image for review but
+        # the locked version is kept so clicking Accept can still use it.
+        out_dir = (self.dir / raw_rel).parent
+        locked_path = out_dir / "locked.png"
+        locked_rel = ""
+        try:
+            lock_view_to_clay(
+                self.dir / raw_rel, mask,
+                scale=float(reg.scale),
+                offset_x=float(reg.offset[0]),
+                offset_y=float(reg.offset[1]),
+                out_path=locked_path,
+            )
+            locked_rel = rel_to(self.dir, locked_path)
+            reg.params["locked"] = locked_rel
+            reg.params["fit_scale"] = reg.scale
+            reg.params["fit_offset"] = list(reg.offset)
+        except Exception as exc:  # pragma: no cover - lock is best effort
+            self.store.log(doc, f"silhouette lock skipped for {view.name}: {exc}",
+                           level="warning")
+
         auto = doc.settings.auto_approve
         if reg.decision == "accept" or (auto and reg.decision == "needs_review"):
             view.status = ViewStatus.ACCEPTED
@@ -546,6 +591,27 @@ class RunController:
             view.status = ViewStatus.NEEDS_REVIEW
         else:
             view.status = ViewStatus.REJECTED
+
+        if locked_rel and view.status in {ViewStatus.ACCEPTED, ViewStatus.NEEDS_REVIEW}:
+            view.generated = locked_rel
+            reg.scale = 1.0
+            reg.offset = [0.0, 0.0]
+
+        view.registration = reg
+
+        # Keep registration output next to the iteration image for a
+        # self-contained gallery folder (image + prompt + refs + overlay).
+        try:
+            import shutil as _shutil
+
+            if out_dir.is_dir():
+                (out_dir / "registration.json").write_text(
+                    json.dumps(reg.model_dump(mode="json"), indent=2, default=str),
+                    encoding="utf-8")
+                if overlay.exists():
+                    _shutil.copy2(overlay, out_dir / "registration_overlay.png")
+        except OSError:
+            pass
         view.updated_at = _now()
         self.store.log(doc, f"registration {view.name}: {reg.decision} (IoU {reg.iou:.3f})",
                        level="info" if reg.decision != "reject" else "warning")
@@ -726,8 +792,19 @@ class RunController:
             raise ValidationError(f"view {view} has no generated image")
         if rec.status == ViewStatus.GENERATED or rec.registration is None:
             self._register(doc, rec)
+        # Silhouette-locked image is identity-aligned in clay space — use it
+        # for PBR/bake whenever the operator accepts a previously rejected view.
+        reg = rec.registration
+        if reg and reg.params.get("locked"):
+            locked_rel = str(reg.params["locked"])
+            if (self.dir / locked_rel).exists() and rec.generated != locked_rel:
+                rec.generated = locked_rel
+                reg.scale = 1.0
+                reg.offset = [0.0, 0.0]
+                reg.params["accepted_locked"] = True
         rec.status = ViewStatus.ACCEPTED
-        rec.note = note or rec.note
+        rec.note = note or rec.note or (
+            "accepted by operator (silhouette-locked)" if reg and reg.params.get("locked") else rec.note)
         self._maybe_advance_views(doc)
         return f"view {view} accepted" + (f" ({note})" if note else "")
 
@@ -814,6 +891,15 @@ class RunController:
         if payload.get("seed") is not None:
             doc.settings.seed = int(payload["seed"])
             changed.append("seed")
+        if payload.get("max_paid_calls") is not None:
+            new_max = int(payload["max_paid_calls"])
+            if new_max < doc.budget.paid_calls:
+                raise ValidationError(
+                    f"max_paid_calls ({new_max}) cannot be lower than calls already used "
+                    f"({doc.budget.paid_calls})")
+            if new_max != doc.budget.max_paid_calls:
+                doc.budget.max_paid_calls = new_max
+                changed.append("max_paid_calls")
         if payload.get("bake"):
             from ..core.schemas import BakeSettings
 
@@ -1010,13 +1096,16 @@ class RunController:
             except BudgetExceeded as exc:  # type: ignore[name-defined]
                 return {"status": "failed", "message": str(exc), "key": key}
             return self._store_image_job(doc, result, key, kind, view_name, version,
-                                         provider_name, job_path, attempt, chain)
+                                         provider_name, job_path, attempt, chain,
+                                         prompt=prompt, refs=refs)
 
         return {"status": "failed", "message": last_error, "key": key}
 
     def _store_image_job(self, doc: RunDoc, result: ImageResult, key: str, kind: str,
                          view_name: str, version: int, provider_name: str,
-                         job_path: Path, attempt: int, chain: list[str]) -> dict[str, Any]:
+                         job_path: Path, attempt: int, chain: list[str], *,
+                         prompt: str = "", refs: list[Path] | None = None) -> dict[str, Any]:
+        from ..core.workspace import atomic_write_json as _write_json
         run_root = self.dir
         if result.pending:
             rec = {
@@ -1053,6 +1142,17 @@ class RunController:
             prov["fallback_from"] = chain[:attempt + 1]
         (out_dir / "provenance.json").write_text(
             json.dumps(prov, indent=2, default=str), encoding="utf-8")
+        # Self-describing iteration folder: exact prompt + reference manifest.
+        if prompt:
+            (out_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
+        ref_list = []
+        for rp in refs or []:
+            try:
+                rel_rp = rel_to(run_root, Path(rp))
+            except Exception:
+                rel_rp = str(rp)
+            ref_list.append(rel_rp)
+        _write_json(out_dir / "refs.json", {"refs": ref_list})
 
         rec = {
             "key": key, "kind": kind, "provider": prov.get("provider", provider_name),

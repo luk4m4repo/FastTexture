@@ -206,6 +206,82 @@ def register_view(
     )
 
 
+def lock_view_to_clay(
+    generated_path: str | Path,
+    clay_mask_path: str | Path,
+    *,
+    scale: float,
+    offset_x: float,
+    offset_y: float,
+    out_path: str | Path,
+    bg_tol: float = 30.0,
+) -> Path:
+    """Warp the generated image into clay space and snap it to the clay silhouette.
+
+    Output has exactly the clay canvas size and mask: pixels inside the mask
+    come from the transformed generated image (filled from the nearest
+    generated pixel when the AI silhouette was smaller), everything outside
+    the mask becomes the plain background colour.  Downstream PBR/bake can
+    then treat the image as identity-aligned with the clay guides.
+    """
+    clay = _load(clay_mask_path)
+    clay_mask = clay[..., 3] > 127 if clay.ndim == 3 and clay.shape[2] == 4 else (
+        clay > 127 if clay.ndim == 2 else np.any(clay[..., :3] != 0, axis=2))
+    ch, cw = clay_mask.shape
+
+    gen = _load(generated_path)
+    if gen.ndim == 2:
+        gen = np.repeat(gen[..., None], 3, axis=2)
+    if gen.shape[2] == 4:
+        # flatten alpha on a dark background
+        a = gen[..., 3:4].astype(np.float32) / 255.0
+        gen = (gen[..., :3] * a + 24.0 * (1 - a)).astype(np.uint8)
+    rgb = np.ascontiguousarray(gen[..., :3])
+    rgb, _ = _aspect_normalize(rgb, cw / ch)
+    gh, gw, _ = rgb.shape
+    gen_mask = extract_silhouette(rgb, bg_tol)
+
+    k = max(2, min(gh, gw) // 20)
+    border = np.concatenate([
+        rgb[:k].reshape(-1, 3), rgb[-k:].reshape(-1, 3),
+        rgb[:, :k].reshape(-1, 3), rgb[:, -k:].reshape(-1, 3),
+    ])
+    bg = np.median(border, axis=0)
+
+    gy, gx = np.mgrid[0:ch, 0:cw].astype(np.float64)
+    sx = scale * gx + offset_x
+    sy = scale * gy + offset_y
+    in_bounds = (sx >= 0) & (sx <= gw - 1) & (sy >= 0) & (sy <= gh - 1)
+    sxi = np.clip(np.rint(sx).astype(np.int32), 0, gw - 1)
+    syi = np.clip(np.rint(sy).astype(np.int32), 0, gh - 1)
+    warped_rgb = rgb[syi, sxi].astype(np.float32)
+    warped_mask = gen_mask[syi, sxi] & in_bounds
+
+    known = clay_mask & warped_mask
+    unknown = clay_mask & ~warped_mask
+    filled = warped_rgb
+    if unknown.any():
+        if known.any():
+            from scipy.ndimage import distance_transform_edt
+
+            _, (iy, ix) = distance_transform_edt(~known, return_indices=True)
+            filled = warped_rgb.copy()
+            filled[unknown] = warped_rgb[iy[unknown], ix[unknown]]
+        else:
+            src = rgb[gen_mask]
+            fill = np.median(src, axis=0) if len(src) else bg
+            filled = warped_rgb.copy()
+            filled[unknown] = fill
+
+    out = np.empty((ch, cw, 3), dtype=np.uint8)
+    out[:] = np.clip(bg + 0.5, 0, 255).astype(np.uint8)
+    out[clay_mask] = np.clip(filled[clay_mask] + 0.5, 0, 255).astype(np.uint8)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(out).save(out_path, format="PNG")
+    return out_path
+
+
 def _write_overlay(path: str | Path, clay_mask: np.ndarray, warped: np.ndarray) -> None:
     h, w = clay_mask.shape
     out = np.zeros((h, w, 3), np.uint8)

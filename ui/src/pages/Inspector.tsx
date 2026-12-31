@@ -321,15 +321,22 @@ export default function Inspector({ run }: Props) {
   const directionDirty = direction !== (run.art_direction ?? '');
 
   /* ---- settings -------------------------------------------------- */
+  const budgetObj =
+    run.budget && typeof run.budget === 'object' ? run.budget : null;
+  const maxCallsNow = budgetObj?.max_paid_calls != null ? String(budgetObj.max_paid_calls) : '';
+  const paidCallsNow = budgetObj?.paid_calls;
   const [provider, setProvider] = useState(run.provider ?? 'opencode');
   const [seed, setSeed] = useState(run.seed != null ? String(run.seed) : '');
+  const [maxCalls, setMaxCalls] = useState(maxCallsNow);
   useEffect(() => {
     setProvider(run.provider ?? 'opencode');
     setSeed(run.seed != null ? String(run.seed) : '');
-  }, [run.provider, run.seed, run.id]);
+    setMaxCalls(maxCallsNow);
+  }, [run.provider, run.seed, run.id, maxCallsNow]);
   const settingsDirty =
     provider !== (run.provider ?? 'opencode') ||
-    seed !== (run.seed != null ? String(run.seed) : '');
+    seed !== (run.seed != null ? String(run.seed) : '') ||
+    maxCalls !== maxCallsNow;
 
   /* ---- selected node -------------------------------------------- */
   const slot = useMemo(
@@ -509,6 +516,9 @@ export default function Inspector({ run }: Props) {
                 saveSettings(run.id, {
                   provider,
                   ...(seed ? { seed: Number.isFinite(Number(seed)) ? Number(seed) : seed } : {}),
+                  ...(maxCalls && Number.isFinite(Number(maxCalls))
+                    ? { max_paid_calls: Number(maxCalls) }
+                    : {}),
                 }),
               )
             }
@@ -542,7 +552,23 @@ export default function Inspector({ run }: Props) {
               onChange={(e) => setSeed(e.target.value)}
             />
           </div>
+          <div className="field">
+            <label className="field-label" htmlFor="insp-maxcalls" title="Hard cap on paid image calls for this run. Retrying views spends from this budget.">Max paid calls</label>
+            <input
+              id="insp-maxcalls"
+              className="input"
+              inputMode="numeric"
+              value={maxCalls}
+              placeholder="30"
+              title={`Paid calls used: ${paidCallsNow ?? '—'}. Raise to allow more retries.`}
+              onChange={(e) => setMaxCalls(e.target.value)}
+            />
+          </div>
         </div>
+        <span className="field-hint">
+          Budget used: {paidCallsNow ?? '—'} / {maxCallsNow || '—'} paid calls · Provider changes
+          after generation may stale outputs.
+        </span>
       </Section>
 
       {/* ---- selected stage ---------------------------------------- */}

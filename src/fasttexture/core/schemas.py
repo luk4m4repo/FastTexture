@@ -79,7 +79,7 @@ class AlbedoMode(StrEnum):
 class Budget(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    max_paid_calls: int = 12
+    max_paid_calls: int = 30
     max_cost_usd: float = 5.0
     paid_calls: int = 0
     cost_usd: float = 0.0

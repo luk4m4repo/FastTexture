@@ -80,3 +80,21 @@ def test_overlay_written(tmp_path: Path):
     assert overlay.exists()
     img = np.asarray(Image.open(overlay))
     assert img.shape == (128, 128, 3)
+
+
+def test_silhouette_lock_snaps_generated_to_clay_mask(tmp_path: Path):
+    from fasttexture.pipeline.registration import lock_view_to_clay
+
+    gen, mask = _make_pair(tmp_path, shift=4)
+    reg = register_view(gen, mask, view_name="front")
+    out = tmp_path / "locked.png"
+    lock_view_to_clay(gen, mask, scale=reg.scale, offset_x=reg.offset[0],
+                      offset_y=reg.offset[1], out_path=out)
+    locked = np.asarray(Image.open(out).convert("RGB"))
+    clay = np.asarray(Image.open(mask)) > 127
+    assert locked.shape[:2] == clay.shape
+    # outside the clay mask is plain background; inside has object colour
+    outside = locked[~clay]
+    assert (outside == outside[0]).all()
+    inside = locked[clay]
+    assert float((inside != outside[0]).any(axis=1).mean()) > 0.9
