@@ -11,6 +11,7 @@ import datetime as _dt
 import hashlib
 import mimetypes
 import os
+import re
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -107,6 +108,32 @@ def file_part(path: str | Path) -> dict[str, Any]:
     return {"inlineData": {"mimeType": mime, "data": data}}
 
 
+_PIXEL_SIZE_RE = re.compile(r"^\s*(\d+)\s*[xX×]\s*(\d+)\s*$")
+
+
+def image_config(req: ImageRequest) -> dict[str, str]:
+    """Build Gemini ``imageConfig`` without the illegal aspect+size combo.
+
+    Gemini accepts an aspect ratio together with a resolution tier (1K/2K/4K),
+    but when ``imageSize`` is custom pixel dimensions (e.g. ``1024x1024``) the
+    aspect ratio is implied by those dimensions and sending it is a 400 error.
+    """
+    size = (req.image_size or "").strip()
+    aspect = (req.aspect or "").strip()
+    cfg: dict[str, str] = {}
+    if size:
+        m = _PIXEL_SIZE_RE.match(size)
+        if m:
+            cfg["imageSize"] = f"{int(m.group(1))}x{int(m.group(2))}"
+        else:
+            cfg["imageSize"] = size
+            if aspect:
+                cfg["aspectRatio"] = aspect
+    elif aspect:
+        cfg["aspectRatio"] = aspect
+    return cfg
+
+
 def build_generate_payload(req: ImageRequest, *, include_image_config: bool = True) -> dict[str, Any]:
     parts: list[dict[str, Any]] = [{"text": req.prompt}]
     for ref in req.refs:
@@ -117,7 +144,9 @@ def build_generate_payload(req: ImageRequest, *, include_image_config: bool = Tr
     if req.seed:
         gen["seed"] = int(req.seed)
     if include_image_config:
-        gen["imageConfig"] = {"aspectRatio": req.aspect, "imageSize": req.image_size}
+        cfg = image_config(req)
+        if cfg:
+            gen["imageConfig"] = cfg
     return {"contents": [{"role": "user", "parts": parts}], "generationConfig": gen}
 
 
