@@ -55,14 +55,14 @@ ACTIONS_BY_STATE: dict[RunState, set[str]] = {
     RunState.STYLE_DRAFT: {"next", "retry", "web_jobs", "import_web"},
     RunState.NEEDS_STYLE_REVIEW: {"approve_style", "retry", "web_jobs", "import_web"},
     RunState.VIEWS: {
-        "next", "retry", "lock", "accept_view", "reject_view", "web_jobs", "import_web",
+        "next", "retry", "retry_all_views", "lock", "accept_view", "reject_view", "web_jobs", "import_web",
     },
-    RunState.PBR: {"next", "retry", "lock", "accept_view", "reject_view", "web_jobs", "import_web"},
-    RunState.BAKE: {"next", "bake", "retry", "lock"},
-    RunState.COVERAGE: {"next", "bake", "retry"},
-    RunState.PACKAGE: {"next", "package", "bake", "retry"},
-    RunState.SHARE: {"share", "package", "bake", "retry", "next"},
-    RunState.DONE: {"share", "package", "bake", "retry"},
+    RunState.PBR: {"next", "retry", "retry_all_views", "lock", "accept_view", "reject_view", "web_jobs", "import_web"},
+    RunState.BAKE: {"next", "bake", "retry", "retry_all_views", "lock"},
+    RunState.COVERAGE: {"next", "bake", "retry", "retry_all_views"},
+    RunState.PACKAGE: {"next", "package", "bake", "retry", "retry_all_views"},
+    RunState.SHARE: {"share", "package", "bake", "retry", "retry_all_views", "next"},
+    RunState.DONE: {"share", "package", "bake", "retry", "retry_all_views"},
     RunState.FAILED: {"retry", "next"},
 }
 

@@ -78,6 +78,47 @@ export function totalCost(run: Run | null | undefined): number | null {
   return any ? sum : null;
 }
 
+/** Short, state-aware label for the primary Next button (top bar + sidebar). */
+export function nextStepLabel(run: Run | null | undefined): string {
+  if (!run) return 'Next';
+  const state = String(run.status ?? '').toLowerCase();
+  const views = run.views ?? [];
+  const pending = views.filter((v) =>
+    ['pending', 'stale', 'failed', 'generating'].includes(String(v.status ?? '').toLowerCase()),
+  ).length;
+  const accepted = views.filter((v) => String(v.status ?? '').toLowerCase() === 'accepted').length;
+  switch (state) {
+    case 'intake':
+      return 'Next — Validate mesh';
+    case 'prepare':
+      return 'Next — Prepare geometry';
+    case 'style_draft':
+      return run.style_sheet
+        ? `Next — Generate ${views.length} views`
+        : 'Next — Generate look sheet';
+    case 'needs_review':
+      return 'Next — Approve look';
+    case 'views':
+      return pending > 0
+        ? `Next — Generate ${pending} view${pending === 1 ? '' : 's'}`
+        : `Next — Run PBR (${accepted})`;
+    case 'pbr':
+      return 'Next — Compute PBR';
+    case 'bake':
+      return 'Next — Bake textures';
+    case 'coverage':
+      return 'Next — Check coverage';
+    case 'package':
+      return 'Next — Package outputs';
+    case 'share':
+      return 'Next — Export share';
+    case 'done':
+      return 'Done';
+    default:
+      return 'Next';
+  }
+}
+
 export function fmtTime(value: unknown): string {
   if (value == null || value === '') return '—';
   const d = new Date(String(value));

@@ -14,7 +14,7 @@ import StatusBadge from '../components/StatusBadge';
 import { api } from '../api';
 import { useStore, shouldAutoRefresh } from '../store';
 import type { Run } from '../types';
-import { canonicalStatus, clip, fmtCost, fmtTime, totalCost } from '../util';
+import { canonicalStatus, fmtCost, fmtTime, nextStepLabel, totalCost } from '../util';
 import Inspector from './Inspector';
 import PreviewPanel from './PreviewPanel';
 
@@ -251,6 +251,27 @@ export default function Workbench() {
     }
   }
 
+  async function retryAllViews() {
+    if (!run) return;
+    const count = (run.views ?? []).length;
+    const budget =
+      run.budget && typeof run.budget === 'object' ? run.budget : null;
+    const left =
+      budget && typeof budget.max_paid_calls === 'number' && typeof budget.paid_calls === 'number'
+        ? budget.max_paid_calls - budget.paid_calls
+        : null;
+    if (
+      !window.confirm(
+        `Regenerate all ${count} views now?\n\nEach view is a new paid image call` +
+          (left != null ? ` (up to ${count} calls; ${left} left in budget)` : '') +
+          '. Locked views are skipped.',
+      )
+    ) {
+      return;
+    }
+    await runAction(run.id, { action: 'retry_all_views' }, { successMessage: 'All views regenerated.' });
+  }
+
   if (!id) {
     return (
       <div className="page">
@@ -299,10 +320,8 @@ export default function Workbench() {
 
   const status = canonicalStatus(run.status);
   const cost = totalCost(run);
-  const nextLabel =
-    typeof run.next_action === 'string' && run.next_action
-      ? clip(run.next_action, 56)
-      : 'Continue';
+  const nextLabel = nextStepLabel(run);
+  const hasViews = (run.views ?? []).length > 0;
 
   return (
     <div className="workbench">
@@ -342,10 +361,26 @@ export default function Workbench() {
           >
             Refresh
           </ActionButton>
+          {hasViews && (
+            <ActionButton
+              size="sm"
+              busy={Boolean(busyLabel)}
+              disabled={Boolean(busyLabel) || !['views', 'pbr', 'bake', 'coverage', 'package', 'share', 'done'].includes(status)}
+              title="Regenerate every unlocked view now (one paid image call per view). Also available in Views panel."
+              onClick={() => void retryAllViews()}
+            >
+              ↻ Retry all views
+            </ActionButton>
+          )}
           <ActionButton
             variant="primary"
             busy={nextBusy || Boolean(busyLabel)}
             disabled={!run.next_action || Boolean(busyLabel)}
+            title={
+              run.next_action
+                ? `Run the next step: ${run.next_action}`
+                : 'No pending action right now.'
+            }
             onClick={() => void nextStep()}
           >
             ▶ {nextLabel}

@@ -32,6 +32,28 @@ def _load_depth(path: Path) -> np.ndarray:
     return np.load(path).astype(np.float32)
 
 
+def _fit_rgb(arr: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    h, w = shape
+    if arr.shape[:2] == (h, w):
+        return arr
+    return np.asarray(Image.fromarray(arr).resize((w, h), Image.Resampling.BILINEAR))
+
+
+def _fit_gray(arr: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    h, w = shape
+    if arr.shape[:2] == (h, w):
+        return arr
+    return np.asarray(Image.fromarray(arr).resize((w, h), Image.Resampling.NEAREST))
+
+
+def _fit_depth(arr: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    h, w = shape
+    if arr.shape[:2] == (h, w):
+        return arr
+    return np.asarray(Image.fromarray(arr.astype(np.float32), mode="F")
+                      .resize((w, h), Image.Resampling.BILINEAR))
+
+
 def _luminance(rgb: np.ndarray) -> np.ndarray:
     return (rgb.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)) / 255.0
 
@@ -94,21 +116,29 @@ class DerivedPBRProvider(PBRProvider):
         base = _load_rgb(img_path)
         h, w = base.shape[:2]
 
+        # Guides are rendered at clay resolution while generated images can be
+        # larger (1024 vs 512) — resample every guide to the image resolution
+        # so all PBR channels share the generated image's coordinate space.
+        shape = (h, w)
         mask_path = guides.get("mask")
-        mask = _load_gray(mask_path) > 127 if mask_path and Path(mask_path).exists() \
-            else np.ones((h, w), bool)
+        mask = (_fit_gray(_load_gray(mask_path), shape) > 127
+                if mask_path and Path(mask_path).exists()
+                else np.ones((h, w), bool))
 
         depth_path = guides.get("depth")
-        depth = _load_depth(depth_path) if depth_path and Path(depth_path).exists() \
-            else np.zeros((h, w), np.float32)
+        depth = (_fit_depth(_load_depth(depth_path), shape)
+                 if depth_path and Path(depth_path).exists()
+                 else np.zeros((h, w), np.float32))
 
         normal_path = guides.get("normal")
-        normal = _load_rgb(normal_path) if normal_path and Path(normal_path).exists() \
-            else np.full((h, w, 3), 127, np.uint8)
+        normal = (_fit_rgb(_load_rgb(normal_path), shape)
+                  if normal_path and Path(normal_path).exists()
+                  else np.full((h, w, 3), 127, np.uint8))
 
         mat_path = guides.get("material_id")
-        mat_rgb = _load_rgb(mat_path) if mat_path and Path(mat_path).exists() \
-            else np.full((h, w, 3), 24, np.uint8)
+        mat_rgb = (_fit_gray(_load_rgb(mat_path), shape)
+                   if mat_path and Path(mat_path).exists()
+                   else np.full((h, w, 3), 24, np.uint8))
 
         rough, metal = _material_maps(mat_rgb, req.materials, (h, w))
         lum = _luminance(base)

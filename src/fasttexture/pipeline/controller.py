@@ -238,6 +238,8 @@ class RunController:
                 result["message"] = self._approve_style(doc)
             elif action == "retry":
                 result["message"] = self._retry(doc, view=view, note=note)
+            elif action == "retry_all_views":
+                result["message"] = self._retry_all_views(doc)
             elif action == "bake":
                 result["message"] = self._do_bake(doc)
             elif action == "package":
@@ -548,39 +550,12 @@ class RunController:
                f" (IoU {view.registration.iou:.3f})" if view.registration else f"view {view.name} generated"
 
     def _register(self, doc: RunDoc, view: ViewRecord) -> RegistrationResult:
-        from ..pipeline.registration import lock_view_to_clay
-
         mask = self.dir / "view_packets" / view.name / "mask.png"
         overlay = self.dir / "view_packets" / view.name / "registration_overlay.png"
-        raw_rel = view.generated
-        reg = register_view(self.dir / raw_rel, mask, overlay_path=overlay,
+        reg = register_view(self.dir / view.generated, mask, overlay_path=overlay,
                             view_name=view.name)
         reg.overlay = rel_to(self.dir, overlay)
-        reg.params["raw_generated"] = raw_rel
-        reg.params["raw_iou"] = reg.iou
-
-        # Silhouette lock: warp the generation into clay space and snap it to
-        # the exact clay mask. Accepted/review views use the locked image
-        # (identity-aligned); rejected views keep the raw image for review but
-        # the locked version is kept so clicking Accept can still use it.
-        out_dir = (self.dir / raw_rel).parent
-        locked_path = out_dir / "locked.png"
-        locked_rel = ""
-        try:
-            lock_view_to_clay(
-                self.dir / raw_rel, mask,
-                scale=float(reg.scale),
-                offset_x=float(reg.offset[0]),
-                offset_y=float(reg.offset[1]),
-                out_path=locked_path,
-            )
-            locked_rel = rel_to(self.dir, locked_path)
-            reg.params["locked"] = locked_rel
-            reg.params["fit_scale"] = reg.scale
-            reg.params["fit_offset"] = list(reg.offset)
-        except Exception as exc:  # pragma: no cover - lock is best effort
-            self.store.log(doc, f"silhouette lock skipped for {view.name}: {exc}",
-                           level="warning")
+        view.registration = reg
 
         auto = doc.settings.auto_approve
         if reg.decision == "accept" or (auto and reg.decision == "needs_review"):
@@ -592,18 +567,12 @@ class RunController:
         else:
             view.status = ViewStatus.REJECTED
 
-        if locked_rel and view.status in {ViewStatus.ACCEPTED, ViewStatus.NEEDS_REVIEW}:
-            view.generated = locked_rel
-            reg.scale = 1.0
-            reg.offset = [0.0, 0.0]
-
-        view.registration = reg
-
         # Keep registration output next to the iteration image for a
         # self-contained gallery folder (image + prompt + refs + overlay).
         try:
             import shutil as _shutil
 
+            out_dir = (self.dir / view.generated).parent
             if out_dir.is_dir():
                 (out_dir / "registration.json").write_text(
                     json.dumps(reg.model_dump(mode="json"), indent=2, default=str),
@@ -792,19 +761,8 @@ class RunController:
             raise ValidationError(f"view {view} has no generated image")
         if rec.status == ViewStatus.GENERATED or rec.registration is None:
             self._register(doc, rec)
-        # Silhouette-locked image is identity-aligned in clay space — use it
-        # for PBR/bake whenever the operator accepts a previously rejected view.
-        reg = rec.registration
-        if reg and reg.params.get("locked"):
-            locked_rel = str(reg.params["locked"])
-            if (self.dir / locked_rel).exists() and rec.generated != locked_rel:
-                rec.generated = locked_rel
-                reg.scale = 1.0
-                reg.offset = [0.0, 0.0]
-                reg.params["accepted_locked"] = True
         rec.status = ViewStatus.ACCEPTED
-        rec.note = note or rec.note or (
-            "accepted by operator (silhouette-locked)" if reg and reg.params.get("locked") else rec.note)
+        rec.note = note or rec.note
         self._maybe_advance_views(doc)
         return f"view {view} accepted" + (f" ({note})" if note else "")
 
@@ -934,9 +892,12 @@ class RunController:
             if doc.state in {RunState.PBR, RunState.BAKE, RunState.COVERAGE,
                              RunState.PACKAGE, RunState.SHARE, RunState.DONE}:
                 doc.state = RunState.VIEWS
-            self.store.log(doc, f"retry queued for view {view}"
-                                + (f": {note}" if note else ""))
-            return f"view {view} invalidated (its PBR and the bake are stale) — run next"
+            self.store.log(doc, f"retrying view {view}"
+                                + (f": {note}" if note else "") + "…")
+            # Retry regenerates the view immediately (one image call) so the
+            # operator sees progress right away instead of a silent queue.
+            msg = self._gen_view(doc, rec, role="view")
+            return f"view {view} retried: {msg}"
 
         # global retry: failed views first
         failed = [v for v in doc.views if v.status == ViewStatus.FAILED]
@@ -984,6 +945,31 @@ class RunController:
             return f"resuming at {doc.state.value} — run next"
 
         raise StateError("nothing to retry")
+
+    def _retry_all_views(self, doc: RunDoc) -> str:
+        """Reset every unlocked view and regenerate the whole set in one action."""
+        count = 0
+        skipped = 0
+        for rec in doc.views:
+            if rec.locked:
+                skipped += 1
+                continue
+            rec.generated = None
+            rec.registration = None
+            rec.pbr = None
+            rec.status = ViewStatus.PENDING
+            rec.error = None
+            rec.note = "retry all requested"
+            rec.updated_at = _now()
+            count += 1
+        self.store.mark_stale(doc, ["surface_bake"])
+        doc.state = RunState.VIEWS
+        self.store.log(doc, f"retry all: reset {count} view(s)"
+                            + (f" ({skipped} locked skipped)" if skipped else ""))
+        if count == 0:
+            raise ValidationError("all views are locked — unlock one before retrying")
+        msg = self._views_unit(doc)
+        return f"retry all ({count} views): {msg}"
 
     @staticmethod
     def _resume_state(doc: RunDoc) -> RunState:

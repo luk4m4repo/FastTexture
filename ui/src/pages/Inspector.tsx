@@ -13,6 +13,7 @@ import {
   fmtCost,
   fmtPercent,
   fmtTime,
+  nextStepLabel,
   nodeLabel,
   normalizeArtifacts,
   normalizeSockets,
@@ -110,6 +111,7 @@ function ViewCard({
   onSelect: () => void;
 }) {
   const runAction = useStore((s) => s.runAction);
+  const actionBusy = useStore((s) => s.actionBusy);
   const [busy, withBusy] = useBusy();
   const [note, setNote] = useState(() => loadNote(run.id, view.id));
 
@@ -241,7 +243,7 @@ function ViewCard({
           size="sm"
           variant="success"
           busy={busy.accept}
-          disabled={locked}
+          disabled={locked || Boolean(actionBusy)}
           title="Include this view in PBR and the final baked texture."
           onClick={() => act('accept', { action: 'accept_view' }, 'View accepted.')}
         >
@@ -251,7 +253,7 @@ function ViewCard({
           size="sm"
           variant="danger"
           busy={busy.reject}
-          disabled={locked}
+          disabled={locked || Boolean(actionBusy)}
           title="Exclude this view from PBR and baking (keep the file, just don't use it)."
           onClick={() => act('reject', { action: 'reject_view' }, 'View rejected.')}
         >
@@ -260,6 +262,7 @@ function ViewCard({
         <ActionButton
           size="sm"
           busy={busy.lock}
+          disabled={Boolean(actionBusy)}
           title="Lock protects this view from being overwritten by Retry."
           onClick={() =>
             act('lock', { action: 'lock', locked: !locked }, locked ? 'View unlocked.' : 'View locked.')
@@ -270,8 +273,11 @@ function ViewCard({
         <ActionButton
           size="sm"
           busy={busy.retry}
-          title="Regenerate only this view (one new image call). Its PBR and the final bake become stale."
-          onClick={() => act('retry', { action: 'retry' }, 'Retry queued for this view.')}
+          disabled={Boolean(actionBusy)}
+          title="Regenerate only this view now (one paid image call). Progress streams in the activity bar; its PBR and the bake become stale."
+          onClick={() =>
+            act('retry', { action: 'retry' }, `View ${view.name ?? view.id} regenerated.`)
+          }
         >
           Retry
         </ActionButton>
@@ -363,13 +369,34 @@ export default function Inspector({ run }: Props) {
   }, [slot, run.nodes]);
 
   const views = run.views ?? [];
-  const nextLabel =
-    typeof run.next_action === 'string' && run.next_action
-      ? clip(run.next_action, 64)
-      : 'Continue';
+  const nextLabel = nextStepLabel(run);
+  const actionBusy = useStore((s) => s.actionBusy);
+  const busyAny = Boolean(actionBusy) || Object.values(busy).some(Boolean);
 
   const doAction = (key: string, body: Record<string, unknown>, msg?: string) =>
     withBusy(key, () => runAction(run.id, body, { successMessage: msg }));
+
+  const retryAllViews = () => {
+    const count = views.filter((v) => !v.locked).length;
+    if (count === 0) {
+      useStore.getState().pushToast('info', 'All views are locked — unlock one first.');
+      return;
+    }
+    const left =
+      budgetObj && typeof budgetObj.max_paid_calls === 'number' && typeof budgetObj.paid_calls === 'number'
+        ? budgetObj.max_paid_calls - budgetObj.paid_calls
+        : null;
+    if (
+      !window.confirm(
+        `Regenerate all ${count} unlocked views now?\n\nEach view is a new paid image call` +
+          (left != null ? ` (up to ${count} calls; ${left} left in budget)` : '') +
+          '.',
+      )
+    ) {
+      return;
+    }
+    void doAction('retryAll', { action: 'retry_all_views' }, 'All views regenerated.');
+  };
 
   const stage = String(run.status ?? '').toLowerCase();
   const canBake = ['bake', 'coverage', 'package', 'share', 'done'].includes(stage);
@@ -377,9 +404,29 @@ export default function Inspector({ run }: Props) {
   const canShare = ['share', 'done'].includes(stage);
   const showApprove = stage === 'needs_review';
 
+  const hasSelection = Boolean(selectedNodeId);
+  const showViews = !hasSelection || selectedNodeId === 'sequential_views' || selectedNodeId === 'registration';
+  const showArt = !hasSelection || selectedNodeId === 'art_direction';
+
   return (
     <div className="inspector" aria-label="Run inspector">
-      {/* ---- primary action ---------------------------------------- */}
+      {hasSelection ? (
+        <div className="insp-node-bar">
+          <ActionButton size="sm" variant="ghost" onClick={() => selectNode(null)}>
+            ← Run controls
+          </ActionButton>
+          <span className="muted">Stage options only</span>
+        </div>
+      ) : (
+        <div className="insp-cat">
+          <h3>General</h3>
+          <span>Run-wide controls. Click a stage node in the graph to see its options.</span>
+        </div>
+      )}
+
+      {/* ---- primary action (general) ------------------------------ */}
+      {!hasSelection && (
+        <>
       <Section title="Continue">
         <p className="insp-next-desc" aria-live="polite">
           {run.next_action
@@ -390,9 +437,13 @@ export default function Inspector({ run }: Props) {
           <ActionButton
             variant="primary"
             size="lg"
-            busy={busy.next}
-            disabled={!run.next_action}
-            title="Run the next pipeline step (see the description above). Long steps stream progress in the live bar and Logs tab."
+            busy={busy.next || Boolean(actionBusy)}
+            disabled={!run.next_action || busyAny}
+            title={
+              run.next_action
+                ? `Same as the top-bar Next button — runs the next step: ${run.next_action}`
+                : 'No pending action right now.'
+            }
             onClick={() => doAction('next', { action: 'next' }, 'Step advanced.')}
           >
             ▶ {nextLabel}
@@ -468,8 +519,11 @@ export default function Inspector({ run }: Props) {
           </ActionButton>
         </div>
       </Section>
+        </>
+      )}
 
       {/* ---- art direction ----------------------------------------- */}
+      {showArt && (
       <Section
         title="Art direction"
         actions={
@@ -501,8 +555,11 @@ export default function Inspector({ run }: Props) {
           Saved with PUT /art_direction; every stage re-reads it.
         </span>
       </Section>
+      )}
 
       {/* ---- provider / seed --------------------------------------- */}
+      {!hasSelection && (
+        <>
       <Section
         title="Provider & seed"
         actions={
@@ -570,27 +627,14 @@ export default function Inspector({ run }: Props) {
           after generation may stale outputs.
         </span>
       </Section>
+        </>
+      )}
 
-      {/* ---- selected stage ---------------------------------------- */}
+      {/* ---- selected stage (only when a node is selected) --------- */}
+      {hasSelection && (
       <Section
-        title="Selected stage"
-        actions={
-          slot && (
-            <ActionButton size="sm" variant="ghost" onClick={() => selectNode(null)}>
-              Clear
-            </ActionButton>
-          )
-        }
+        title={`Stage — ${slot?.label ?? selectedNodeId ?? ''}`}
       >
-        {!slot && !node && (
-          <EmptyState
-            compact
-            icon="⌖"
-            title="Nothing selected"
-            hint="Click a node in the graph to inspect its parameters, artifacts and cost."
-          />
-        )}
-
         {(slot || node) && (
           <div className="node-detail">
             <div className="node-detail-head">
@@ -676,50 +720,88 @@ export default function Inspector({ run }: Props) {
               </div>
             )}
 
-            <div className="view-actions">
-              <ActionButton
-                size="sm"
-                busy={busy.retryNode}
-                onClick={() =>
-                  withBusy('retryNode', () =>
-                    runAction(
-                      run.id,
-                      { action: 'retry', node: node?.id ?? slot?.id, note: `retry ${node?.id ?? slot?.id}` },
-                      { successMessage: 'Retry queued.' },
-                    ),
-                  )
-                }
-              >
-                Retry stage
-              </ActionButton>
-              <ActionButton
-                size="sm"
-                busy={busy.lockNode}
-                onClick={() =>
-                  withBusy('lockNode', () =>
-                    runAction(
-                      run.id,
-                      { action: 'lock', node: node?.id ?? slot?.id, locked: true },
-                      { successMessage: 'Stage locked.' },
-                    ),
-                  )
-                }
-              >
-                Lock stage
-              </ActionButton>
-            </div>
+            {selectedNodeId === 'sequential_views' && (
+              <div className="view-actions">
+                <ActionButton
+                  size="sm"
+                  busy={busy.retryAll}
+                  disabled={busyAny || views.length === 0}
+                  title="Regenerate every unlocked view now (one paid image call per view)."
+                  onClick={retryAllViews}
+                >
+                  ↻ Retry all views
+                </ActionButton>
+              </div>
+            )}
+            {selectedNodeId === 'surface_bake' && (
+              <div className="view-actions">
+                <ActionButton
+                  size="sm"
+                  busy={busy.bake}
+                  disabled={!canBake || busyAny}
+                  title={canBake ? 'Project accepted views onto the UV atlas into final textures (free).' : 'Available once PBR has completed.'}
+                  onClick={() => doAction('bake', { action: 'bake' }, 'Bake started.')}
+                >
+                  ♨ Bake now
+                </ActionButton>
+              </div>
+            )}
+            {selectedNodeId === 'package' && (
+              <div className="view-actions">
+                <ActionButton
+                  size="sm"
+                  busy={busy.package}
+                  disabled={!canPackage || busyAny}
+                  title={canPackage ? 'Build manifest, textures, contact sheet and textured preview.glb.' : 'Available after bake + coverage check.'}
+                  onClick={() => doAction('package', { action: 'package' }, 'Packaging started.')}
+                >
+                  ▣ Package now
+                </ActionButton>
+              </div>
+            )}
+            {selectedNodeId === 'share' && (
+              <div className="view-actions">
+                <ActionButton
+                  size="sm"
+                  busy={busy.share}
+                  disabled={!canShare || busyAny}
+                  title={canShare ? 'Export the static read-only HTML report into share/.' : 'Available after packaging.'}
+                  onClick={() => doAction('share', { action: 'share' }, 'Share folder ready.')}
+                >
+                  ⤴ Export share now
+                </ActionButton>
+              </div>
+            )}
+            {selectedNodeId === 'pbr' && (
+              <p className="insp-help">
+                PBR runs on accepted views when you press <strong>Next</strong> (top bar or ← Run controls).
+              </p>
+            )}
           </div>
         )}
       </Section>
+      )}
 
-      {/* ---- views -------------------------------------------------- */}
+      {/* ---- views (general, sequential views, registration) -------- */}
+      {showViews && (
       <Section
         title={`Views (${views.length})`}
         actions={
           views.length > 0 && (
-            <span className="muted">
-              {views.filter((v) => String(v.status) === 'needs_review').length} awaiting review
-            </span>
+            <>
+              <span className="muted">
+                {views.filter((v) => String(v.status) === 'needs_review').length} awaiting review
+              </span>
+              <ActionButton
+                size="sm"
+                busy={busy.retryAll}
+                disabled={busyAny || views.length === 0}
+                title="Regenerate every unlocked view now (one paid image call per view)."
+                onClick={retryAllViews}
+              >
+                ↻ Retry all
+              </ActionButton>
+            </>
           )
         }
       >
@@ -753,8 +835,10 @@ export default function Inspector({ run }: Props) {
           </>
         )}
       </Section>
+      )}
 
-      {/* ---- provenance -------------------------------------------- */}
+      {/* ---- provenance (general only) ----------------------------- */}
+      {!hasSelection && (
       <Section title="Provenance">
         <dl className="kv">
           <div className="kv-row"><dt>run id</dt><dd className="mono">{run.id}</dd></div>
@@ -765,6 +849,7 @@ export default function Inspector({ run }: Props) {
           <div className="kv-row"><dt>references</dt><dd>{(run.references ?? []).length}</dd></div>
         </dl>
       </Section>
+      )}
     </div>
   );
 }

@@ -25,7 +25,7 @@ from ..core.schemas import BakeRecipe, BakeSettings, BakeVersion, RunDoc, ViewRe
 from ..core.workspace import atomic_write_json
 from ..geometry.cameras import camera_frame, project
 from ..geometry.mesh import Mesh
-from ..geometry.raster import rasterize_uv, sample_bilinear, save_png
+from ..geometry.raster import rasterize_uv, sample_bilinear, sample_nearest, save_png
 
 NEUTRAL = {
     "basecolor": (30.0, 30.0, 34.0),
@@ -62,7 +62,13 @@ class _ViewSources:
         gen = run_root / record.generated
         if not gen.exists():
             raise ValidationError(f"generated image missing for view {record.name}")
-        self.image = _load_rgb(gen).astype(np.float32)
+        raw = _load_rgb(gen)
+        self.image = raw.astype(np.float32)
+        # Generated-object silhouette: texels that map onto the AI background
+        # are not valid samples (no forced fill — other views cover them).
+        from ..pipeline.registration import extract_silhouette
+
+        self.valid = extract_silhouette(raw, 30.0).astype(np.float32)
         self.gen_scale = self.image.shape[1] / max(clay_res, 1)   # clay px → gen px
         self.reg = record.registration
         self.reg_scale = float(self.reg.scale) if self.reg else 1.0
@@ -152,6 +158,9 @@ def run_bake(store, doc: RunDoc) -> BakeVersion:
             run_root, rec, cam, mesh, P, N, face, x, y, depth,
             clay_res, texels_per_face, settings,
         )
+        # Ignore texels whose sample falls on the generated image's background.
+        gen_on_obj = sample_nearest(src.valid, xg, yg) > 0.5
+        vis = vis & gen_on_obj
         unc_w = np.ones(T, np.float32)
         if "uncertainty" in src.channels:
             u = sample_bilinear(src.channels["uncertainty"], xg, yg)

@@ -43,11 +43,6 @@ export default function GalleryTab({ run }: { run: Run }) {
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
   const [openId, setOpenId] = useState<string | null>(null);
-  const [showLocked, setShowLocked] = useState(false);
-
-  useEffect(() => {
-    setShowLocked(false);
-  }, [openId]);
 
   const load = useCallback(async () => {
     try {
@@ -250,16 +245,6 @@ export default function GalleryTab({ run }: { run: Run }) {
               <span className="lb-counter">
                 {openIndex + 1} / {filtered.length}
               </span>
-              {current.kind === 'view' && current.locked && (
-                <button
-                  type="button"
-                  className={`btn btn-sm ${showLocked ? 'btn-primary' : 'btn-ghost'}`}
-                  title="Toggle between the raw AI output and the silhouette-locked image that is projected onto the mesh"
-                  onClick={() => setShowLocked((v) => !v)}
-                >
-                  {showLocked ? 'Locked ✓' : 'Raw'}
-                </button>
-              )}
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
@@ -310,10 +295,7 @@ export default function GalleryTab({ run }: { run: Run }) {
             </button>
             <div className="lb-stage">
               <img
-                src={artifactUrl(
-                  run.id,
-                  showLocked && current.locked ? current.locked : current.image,
-                )}
+                src={artifactUrl(run.id, current.image)}
                 alt={current.label}
               />
             </div>

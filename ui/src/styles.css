@@ -2428,3 +2428,30 @@ select.input {
   .lb-info { flex: 1 1 auto; border-left: none; border-top: 1px solid var(--border); }
   .lb-next { right: 12px; }
 }
+
+/* ---- inspector categories / node-only mode --------------------- */
+.insp-cat {
+  padding: 12px 15px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-2);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.insp-cat h3 {
+  margin: 0;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.11em;
+  color: var(--accent);
+}
+.insp-cat span { font-size: 11.5px; color: var(--text-faint); line-height: 1.45; }
+.insp-node-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-2);
+}
+.insp-node-bar .muted { font-size: 11px; }
