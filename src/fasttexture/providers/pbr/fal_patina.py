@@ -27,11 +27,11 @@ POLL_INTERVAL = 1.5
 POLL_TIMEOUT = 120.0
 DATA_URI_LIMIT = 6_000_000  # bytes of base64 before switching to upload
 
-# response key aliases → channel names
+# response key / map_type aliases → channel names
 _ALIASES: dict[str, tuple[str, ...]] = {
-    "basecolor": ("base_color", "basecolor", "albedo", "diffuse", "color", "image", "images"),
+    "basecolor": ("base_color", "basecolor", "albedo", "diffuse", "color", "image"),
     "roughness": ("roughness", "rough"),
-    "metallic": ("metallic", "metal"),
+    "metallic": ("metallic", "metal", "metalness"),
     "normal": ("normal", "normal_map", "normals"),
     "ao": ("ao", "ambient_occlusion", "occlusion"),
     "height": ("height", "displacement", "depth"),
@@ -97,7 +97,13 @@ class FalPatinaPBR(PBRProvider):
                                 detail=str(payload)[:300])
         prov["request_id"] = str(job.get("request_id", ""))
         prov["channels"] = {k: "pbr_cloud" for k in channels}
-        return PBRResult(channels=channels, provenance=prov, paid=True, cost_usd=prov["cost_usd"])
+        # fal-ai/patina pricing: $0.01 base + $0.01 per megapixel per map.
+        first = next(iter(channels.values()))
+        megapixels = (first.shape[0] * first.shape[1]) / 1_000_000.0 if first.ndim >= 2 else 1.0
+        cost = round(0.01 + 0.01 * megapixels * len(channels), 4)
+        prov["cost_usd"] = cost
+        prov["price_note"] = "estimated: $0.01 + $0.01/MP/output map (fal-ai/patina)"
+        return PBRResult(channels=channels, provenance=prov, paid=True, cost_usd=cost)
 
     # ------------------------------------------------------------------ #
     def _input_image(self, client: httpx.Client, path: str) -> str:
@@ -159,6 +165,26 @@ class FalPatinaPBR(PBRProvider):
             except Exception:
                 return
             found.setdefault(key, arr)
+
+        # Real fal-ai/patina response:
+        #   {"images": [{"url": "...", "map_type": "roughness"}, ...], ...}
+        images = payload.get("images") if isinstance(payload, dict) else None
+        if isinstance(images, list):
+            for item in images:
+                if not isinstance(item, dict):
+                    continue
+                url = item.get("url") or item.get("image_url") or item.get("uri")
+                map_type = str(
+                    item.get("map_type") or item.get("map") or item.get("type") or ""
+                )
+                channel = _match_channel(map_type)
+                if not channel:
+                    # fall back to the file name hint, e.g. "roughness.png"
+                    channel = _match_channel(os.path.splitext(str(item.get("file_name", "")))[0])
+                if channel and url:
+                    handle_image(channel, url)
+            if found:
+                return found
 
         def walk(node: Any, key: str = "") -> None:
             if isinstance(node, dict):
