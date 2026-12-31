@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { api, normalizeProviders, normalizeRuns } from './api';
-import type { HealthInfo, ProvidersStatus, Run, Toast } from './types';
+import type { HealthInfo, LogEntryLike, ProvidersStatus, Run, Toast } from './types';
 import { canonicalStatus } from './util';
 
 interface AppState {
@@ -30,6 +30,10 @@ interface AppState {
 
   // toasts
   toasts: Toast[];
+
+  // live action + streamed log entries while an action is running
+  actionBusy: string | null;
+  liveEvents: LogEntryLike[];
 
   loadMeta: () => Promise<void>;
   loadRuns: () => Promise<void>;
@@ -81,6 +85,9 @@ export const useStore = create<AppState>((set, get) => ({
   focusVersion: null,
 
   toasts: [],
+
+  actionBusy: null,
+  liveEvents: [],
 
   loadMeta: async () => {
     const [providersRes, healthRes] = await Promise.allSettled([
@@ -177,6 +184,10 @@ export const useStore = create<AppState>((set, get) => ({
     set({ toasts: get().toasts.filter((t) => t.id !== id) }),
 
   runAction: async (id, body, opts) => {
+    const busyLabel = body.view
+      ? `${String(body.action)} · ${String(body.view)}`
+      : String(body.action);
+    set({ actionBusy: busyLabel, liveEvents: [] });
     try {
       await api.action(id, body);
       if (opts?.successMessage) get().pushToast('success', opts.successMessage);
@@ -190,6 +201,8 @@ export const useStore = create<AppState>((set, get) => ({
         }`,
       );
       return false;
+    } finally {
+      set({ actionBusy: null, liveEvents: [] });
     }
   },
 

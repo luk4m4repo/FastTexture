@@ -313,6 +313,7 @@ class RunController:
         from ..geometry.views import prepare_geometry
 
         events.append_event(self.dir, "progress", {"stage": "prepare", "run_id": self.run_id})
+        self.store.log(doc, f"Preparing geometry from {doc.asset.mesh_path} (free)…")
         summary = prepare_geometry(self.store, doc)
         # pick the two most informative (dissimilar) views for the style draft
         drafts = self._choose_draft_views(doc)
@@ -387,6 +388,7 @@ class RunController:
         return "style draft complete — operator approval required (action: approve_style)"
 
     def _gen_style_sheet(self, doc: RunDoc) -> str:
+        self.store.log(doc, f"Requesting style sheet from {doc.settings.provider.value}…")
         art = prompts.read_art_direction(self.dir, doc.art_direction_path)
         names = [v.name for v in doc.views]
         prompt = prompts.style_sheet_prompt(art, names, cols=3 if len(names) <= 6 else 5)
@@ -499,6 +501,8 @@ class RunController:
                 "materials": self._material_names(),
                 "palette": self._material_palette()}
         view.status = ViewStatus.GENERATING
+        self.store.log(doc, f"Requesting view '{view.name}' ({role}) from "
+                            f"{doc.settings.provider.value}…")
         outcome = self._generate_image(doc, kind="view", view_name=view.name,
                                        prompt=prompt, refs=refs, meta=meta,
                                        view=view)
@@ -555,6 +559,8 @@ class RunController:
             return f"PBR complete for {done} view(s) — ready to bake (free)"
         if doc.settings.pbr_provider == PBRProviderName.FAL:
             budgets.check(doc, paid=True)
+        self.store.log(doc, f"Computing PBR for {target.name} via "
+                            f"{doc.settings.pbr_provider.value}…")
         try:
             rec = run_pbr_for_view(self.store, doc, target)
         except (ProviderError, ValidationError) as exc:
@@ -639,6 +645,7 @@ class RunController:
         from ..bake import run_bake
 
         events.append_event(self.dir, "progress", {"stage": "bake", "run_id": self.run_id})
+        self.store.log(doc, f"Baking UV atlas at {doc.settings.bake.atlas_size}px (free)…")
         bake = run_bake(self.store, doc)
         doc.bakes.append(bake)
         doc.latest_bake = bake.version

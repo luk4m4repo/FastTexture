@@ -45,11 +45,16 @@ def _now() -> str:
     return _dt.datetime.now(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def load_mesh_for_run(run_root: Path, mesh_rel: str) -> Mesh:
+def load_mesh_for_run(run_root: Path, mesh_rel: str,
+                      progress=None) -> Mesh:
     """Load (converting via Blender only if explicitly configured)."""
     src = safe_join(run_root, mesh_rel)
     if src.suffix.lower() in {".fbx", ".glb", ".gltf"}:
-        src = maybe_convert(src, run_root / "inputs")
+        if progress:
+            progress(f"Preparing {src.suffix.upper().lstrip('.')} mesh via Blender conversion…")
+        src = maybe_convert(src, run_root / "inputs", progress=progress)
+    if progress:
+        progress(f"Reading mesh data: {src.name}…")
     if src.suffix.lower() == ".npz":
         return Mesh.load_npz(src)
     return parse_obj(src)
@@ -106,7 +111,13 @@ def render_camera_guides(run_root: Path, mesh: Mesh, cam: dict[str, Any], res: i
 def prepare_geometry(store, doc: RunDoc) -> dict[str, Any]:
     """Run the full free prep stage; returns a summary dict."""
     run_root = store.dir
-    mesh = load_mesh_for_run(run_root, doc.asset.mesh_path)
+
+    def note(message: str, level: str = "info") -> None:
+        store.log(doc, message, level=level)
+
+    mesh = load_mesh_for_run(run_root, doc.asset.mesh_path, progress=note)
+    note(f"Mesh loaded: {len(mesh.verts):,} vertices, {mesh.n_triangles:,} triangles, "
+         f"UVs={'yes' if mesh.has_uvs else 'no'}, materials={len(mesh.materials)}")
 
     doc.asset.triangle_count = mesh.n_triangles
     doc.asset.vertex_count = len(mesh.verts)
@@ -115,6 +126,7 @@ def prepare_geometry(store, doc: RunDoc) -> dict[str, Any]:
     b = mesh.bounds()
     doc.asset.bounds = [round(float(x), 6) for x in b]
 
+    note("Geometry: writing mesh packet, cameras, material priors and tangents…")
     geo = run_root / "geometry"
     geo.mkdir(exist_ok=True)
     mesh.save_npz(geo / "mesh_packet.npz")
@@ -137,9 +149,11 @@ def prepare_geometry(store, doc: RunDoc) -> dict[str, Any]:
 
     tan, bitan = mesh.tangents()
     np.savez_compressed(geo / "tangents.npz", tangent=tan, bitangent=bitan)
+    note("Geometry: computing vertex ambient occlusion…")
     try:
         ao = vertex_ao(mesh, seed=doc.settings.seed)
         np.save(geo / "vertex_ao.npy", ao)
+        note("Geometry: vertex AO complete")
     except Exception as exc:  # AO is best-effort
         store.log(doc, f"geometry AO skipped: {exc}", level="warning")
 
@@ -148,8 +162,9 @@ def prepare_geometry(store, doc: RunDoc) -> dict[str, Any]:
     vis_dir.mkdir(exist_ok=True)
     face_seen = np.zeros(mesh.n_triangles, dtype=np.int32)
     per_view_frac: dict[str, float] = {}
-
-    for cam in cams:
+    total_cams = len(cams)
+    for cam_idx, cam in enumerate(cams, start=1):
+        note(f"Rendering clay guide {cam_idx}/{total_cams}: {cam['name']}…")
         packet = render_camera_guides(run_root, mesh, cam, res, mesh_hash)
         per_view_frac[cam["name"]] = packet.visible_frac
         # record guide paths on the run's view record (graph UI needs them)
@@ -174,6 +189,8 @@ def prepare_geometry(store, doc: RunDoc) -> dict[str, Any]:
     })
 
     _write_turnaround(run_root, cams, res)
+    note(f"Geometry prep complete: {total_cams} views ready "
+         f"({unseen_faces:,} unseen faces)")
 
     return {
         "triangles": mesh.n_triangles,

@@ -678,6 +678,7 @@ function ModelTab({ run }: { run: Run }) {
 /* ------------------------------------------------------------------ */
 
 function LogsTab({ run }: { run: Run }) {
+  const liveEvents = useStore((s) => s.liveEvents);
   const nodes = run.nodes ?? [];
   const total = nodes.reduce((sum, n) => {
     const c = typeof n.cost === 'number' ? n.cost : parseFloat(String(n.cost ?? ''));
@@ -687,7 +688,7 @@ function LogsTab({ run }: { run: Run }) {
 
   return (
     <div className="logs-tab">
-      <LogList logs={run.logs ?? []} maxHeight={300} />
+      <LogList logs={[...(run.logs ?? []), ...liveEvents]} maxHeight={300} />
 
       <div className="provenance">
         <h3>Provenance</h3>

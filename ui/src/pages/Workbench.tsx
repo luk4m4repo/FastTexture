@@ -131,6 +131,8 @@ export default function Workbench() {
   const selectNode = useStore((s) => s.selectNode);
   const runAction = useStore((s) => s.runAction);
   const pushToast = useStore((s) => s.pushToast);
+  const actionBusy = useStore((s) => s.actionBusy);
+  const liveEvents = useStore((s) => s.liveEvents);
 
   const [nextBusy, setNextBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -151,34 +153,46 @@ export default function Workbench() {
   useEffect(() => {
     if (!id) return;
     let lastRefresh = 0;
+    // Ignore replayed historical events; run.logs already contains them.
+    const connectedAt = Date.now() / 1000 - 1;
     const source = api.events(id, (data) => {
-      // Append the event as a log line (never HTML), then refresh shortly after.
-      let text = data;
+      // Append new backend log events to the live stream (never HTML).
+      let text = '';
       let node: string | undefined;
       let level = 'info';
+      let tsSec: number | undefined;
+      let eventType = '';
       try {
         const parsed = JSON.parse(data) as Record<string, unknown>;
-        text =
-          (typeof parsed.message === 'string' && parsed.message) ||
-          (typeof parsed.msg === 'string' && parsed.msg) ||
-          data;
+        eventType = typeof parsed.type === 'string' ? parsed.type : '';
+        if (typeof parsed.ts === 'number') tsSec = parsed.ts;
+        if (eventType === 'log') {
+          text =
+            (typeof parsed.message === 'string' && parsed.message) ||
+            (typeof parsed.msg === 'string' && parsed.msg) ||
+            '';
+        } else if (eventType !== 'status' && eventType !== 'progress') {
+          text =
+            (typeof parsed.message === 'string' && parsed.message) ||
+            (typeof parsed.msg === 'string' && parsed.msg) ||
+            '';
+        }
         if (typeof parsed.node === 'string') node = parsed.node;
         if (typeof parsed.level === 'string') level = parsed.level;
-        else if (typeof parsed.status === 'string') level = 'info';
       } catch {
-        /* plain-text event */
+        // Plain-text custom event (not JSON): ignore status chatter.
+        text = '';
       }
-      const current = useStore.getState().run;
-      if (current && current.id === id) {
+      if (text && (tsSec == null || tsSec >= connectedAt)) {
         const entry = {
-          ts: new Date().toISOString(),
+          ts: new Date((tsSec ?? Date.now() / 1000) * 1000).toISOString(),
           level,
           message: text,
           node,
         };
-        useStore.setState({
-          run: { ...current, logs: [...(current.logs ?? []), entry] },
-        });
+        useStore.setState((s) => ({
+          liveEvents: [...s.liveEvents, entry].slice(-250),
+        }));
       }
       const now = Date.now();
       if (now - lastRefresh > 2500) {
@@ -319,6 +333,23 @@ export default function Workbench() {
           </ActionButton>
         </div>
       </div>
+
+      {actionBusy && (
+        <div className="live-activity" role="status" aria-live="polite">
+          <span className="live-spinner" aria-hidden="true" />
+          <div className="live-activity-body">
+            <strong>Working — {actionBusy}</strong>
+            <span className="live-activity-msg">
+              {liveEvents.length > 0
+                ? String(liveEvents[liveEvents.length - 1].message ?? '')
+                : 'Waiting for backend progress…'}
+            </span>
+          </div>
+          <span className="live-activity-count">
+            {liveEvents.length > 0 ? `${liveEvents.length} live log lines` : 'running'}
+          </span>
+        </div>
+      )}
 
       {runError && (
         <div className="banner warn" role="status">

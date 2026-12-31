@@ -269,7 +269,11 @@ def create_app() -> FastAPI:
     async def post_action(run_id: str, body: ActionBody) -> dict[str, Any]:
         ctrl = _controller(run_id)
         try:
-            return ctrl.action(body.action, view=body.view, note=body.note, locked=body.locked)
+            # Long stages (Blender conversion, geometry prep, image/PBR/bake)
+            # must not block the event loop, otherwise SSE progress cannot stream.
+            return await asyncio.to_thread(
+                ctrl.action, body.action, view=body.view, note=body.note, locked=body.locked
+            )
         except FastTextureError as exc:
             code = 409 if "not allowed" in exc.message else 400
             raise HTTPException(status_code=code, detail=sanitize(exc.message)) from exc
