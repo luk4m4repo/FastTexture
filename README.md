@@ -53,6 +53,27 @@ Open the printed local URL (default `http://127.0.0.1:8765`). The demo creates a
 
 The demo provider is **not AI** and exists to make the pipeline testable and the UI immediately understandable.
 
+## Configure API keys
+
+FastTexture reads keys from process environment variables or local `.env` files. The easiest persistent setup is:
+
+```powershell
+Copy-Item .env.example "$HOME\.fasttexture\.env"
+notepad "$HOME\.fasttexture\.env"
+```
+
+Fill only the providers you use:
+
+```dotenv
+OPENCODE_API_KEY=...
+GEMINI_API_KEY=...
+FAL_KEY=...
+```
+
+You can also place `.env` in the directory where you launch FastTexture, or set real Windows environment variables. Precedence is: existing shell/process env → launch-directory `.env` → workspace `.env` → `~/.fasttexture/.env`. `.env` is git-ignored. The web UI's Settings page reports only whether each provider is configured; it never returns or displays key values. Restart `fasttexture ui` after changing keys.
+
+The generated/working data lives under `~/.fasttexture` by default (`runs/`, uploads, inbox), or `FASTTEXTURE_WORKSPACE` if set.
+
 ## A real run
 
 FastTexture currently supports UV-mapped **OBJ** directly. FBX conversion is available when `FASTTEXTURE_BLENDER` points to a Blender executable.

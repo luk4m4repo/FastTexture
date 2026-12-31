@@ -122,6 +122,7 @@ function NewRunDialog({ open, onClose, providerFlags }: NewRunProps) {
   const [refFiles, setRefFiles] = useState<File[]>([]);
   const [direction, setDirection] = useState('');
   const [provider, setProvider] = useState<string>('opencode');
+  const [pbrProvider, setPbrProvider] = useState<string>('derived');
   const [autoApprove, setAutoApprove] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -146,6 +147,7 @@ function NewRunDialog({ open, onClose, providerFlags }: NewRunProps) {
         mesh_path: uploaded.mesh,
         reference_paths: uploaded.refs,
         provider,
+        pbr_provider: pbrProvider,
         art_direction: direction,
         auto_approve: autoApprove,
       });
@@ -236,6 +238,19 @@ function NewRunDialog({ open, onClose, providerFlags }: NewRunProps) {
                     {providerFlags[p] === false ? '  (not configured)' : ''}
                   </option>
                 ))}
+              </select>
+            </div>
+
+            <div className="field">
+              <label className="field-label" htmlFor="nr-pbr-provider">PBR provider</label>
+              <select
+                id="nr-pbr-provider"
+                className="input"
+                value={pbrProvider}
+                onChange={(e) => setPbrProvider(e.target.value)}
+              >
+                <option value="derived">derived — deterministic fallback (free, always available)</option>
+                <option value="fal">fal PATINA — hosted PBR (requires FAL_KEY)</option>
               </select>
             </div>
 

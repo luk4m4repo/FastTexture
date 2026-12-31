@@ -21,6 +21,9 @@ from .core.workspace import ensure_workspace
 def _workspace(args: argparse.Namespace) -> Path:
     if getattr(args, "workspace", None):
         os.environ["FASTTEXTURE_WORKSPACE"] = str(args.workspace)
+    from .env import load_env
+
+    load_env()  # also pick up WORKSPACE/.env after -w/--workspace is known
     return ensure_workspace()
 
 
