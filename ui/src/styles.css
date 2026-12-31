@@ -2455,3 +2455,11 @@ select.input {
   background: var(--bg-2);
 }
 .insp-node-bar .muted { font-size: 11px; }
+
+/* ---- clear accept / reject feedback on view cards --------------- */
+.view-card { border-left-width: 4px; transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease; }
+.view-card.is-accepted { border-color: rgba(23, 201, 100, 0.55); border-left-color: var(--success); background: linear-gradient(90deg, rgba(23, 201, 100, 0.08), transparent 35%), var(--panel); }
+.view-card.is-rejected { border-color: rgba(243, 18, 96, 0.55); border-left-color: var(--danger); background: linear-gradient(90deg, rgba(243, 18, 96, 0.09), transparent 35%), var(--panel); }
+.view-card.is-needs_review { border-color: rgba(245, 165, 36, 0.6); border-left-color: var(--warn); }
+.view-card.is-accepted.is-selected,
+.view-card.is-rejected.is-selected { box-shadow: 0 0 0 2px rgba(110, 168, 254, 0.3); }

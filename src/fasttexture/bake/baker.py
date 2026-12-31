@@ -219,20 +219,29 @@ def run_bake(store, doc: RunDoc) -> BakeVersion:
         base_low += w[:, None] * sample_bilinear(blurred, xg, yg)
     base_low /= np.maximum(sum_w2, 1e-9)[..., None]
 
-    best_view = int(np.bincount(np.where(observed, weights2.argmax(axis=0), 0),
-                                minlength=n_views).argmax()) if observed.any() else 0
-    bsrc = views_src[best_view]
-    cam_b = _camera_for(accepted[best_view], cams)
-    bx, by, _bd = project(P, cam_b, clay_res)
-    bxg, byg = bsrc.gen_coords(bx, by)
-    bblur = gaussian_filter(bsrc.image,
-                            sigma=(settings.seam_blend_px, settings.seam_blend_px, 0.0))
-    base_hf = sample_bilinear(bsrc.image, bxg, byg) - sample_bilinear(bblur, bxg, byg)
+    # High-frequency detail must come from each texel's own best view, not a
+    # single global view (sampling one view everywhere grabbed backgrounds /
+    # grazing-angle blur on surfaces seen mainly by other views).
+    best_idx = np.where(observed, weights2.argmax(axis=0), 0) if observed.any() else np.zeros(T, np.int32)
+    base_hf = np.zeros((T, 3), np.float32)
+    for vi, src in enumerate(views_src):
+        sel = observed & (best_idx == vi)
+        if not sel.any():
+            continue
+        cam = _camera_for(accepted[vi], cams)
+        x, y, _d = project(P[sel], cam, clay_res)
+        xg, yg = src.gen_coords(x, y)
+        blurred = gaussian_filter(src.image,
+                                  sigma=(settings.seam_blend_px, settings.seam_blend_px, 0.0))
+        base_hf[sel] = sample_bilinear(src.image, xg, yg) - sample_bilinear(blurred, xg, yg)
     basecolor_tex = np.clip(base_low + base_hf, 0, 255)
 
     if settings.albedo_mode.value == "delight_full":
+        best_view = int(np.bincount(best_idx[observed], minlength=n_views).argmax())
         clay_lum = _clay_luminance(run_root, accepted[best_view])
         if clay_lum is not None:
+            cam_b = _camera_for(accepted[best_view], cams)
+            bx, by, _bd = project(P, cam_b, clay_res)
             cl = sample_bilinear(clay_lum, bx, by)
             mean = float(cl[observed].mean()) if observed.any() else 1.0
             shade = np.clip(cl / max(mean, 1e-6), 0.6, 1.6)
@@ -290,9 +299,10 @@ def run_bake(store, doc: RunDoc) -> BakeVersion:
         cam = _camera_for(rec, cams)
         right, up, forward, _c, _h = camera_frame(cam)
         nv_img = _load_rgb(norm_path).astype(np.float32) / 255.0 * 2.0 - 1.0
+        # The guide normal.png lives in clay res (e.g. 512), so sample it with
+        # clay coordinates — not the generated-image coordinates.
         x, y, _d = project(P, cam, clay_res)
-        xg, yg = src.gen_coords(x, y)
-        nv = sample_bilinear(nv_img, xg, yg)
+        nv = sample_bilinear(nv_img, x, y)
         nw = (nv[:, 0:1] * right[None, :] + nv[:, 1:2] * up[None, :]
               + nv[:, 2:3] * (-forward)[None, :])
         nworld[sel] += w[sel][:, None] * nw[sel]
@@ -535,7 +545,10 @@ def _view_confidence(
     inb = (x >= 0) & (x < clay_res) & (y >= 0) & (y < clay_res)
     on_obj = mask_img[yi, xi] > 127
     pixel_world = (2.0 * float(cam["ortho_half"])) / clay_res
-    z_ok = zbuf[yi, xi] <= depth + pixel_world * 2.5
+    # Visible only if this surface point is the front-most surface at that
+    # pixel.  zbuf is the minimum depth (closest to camera); the old test
+    # (`zbuf <= depth`) marked every occluded back-face as visible too.
+    z_ok = np.abs(depth - zbuf[yi, xi]) <= pixel_world * 2.5
     vis = inb & on_obj & z_ok
 
     dist = distance_transform_edt(mask_img > 127)

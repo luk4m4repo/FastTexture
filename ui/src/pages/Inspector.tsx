@@ -155,8 +155,8 @@ function ViewCard({
 
   return (
     <article
-      className={`view-card ${selected ? 'is-selected' : ''} ${locked ? 'is-locked' : ''}`}
-      aria-label={`View ${view.name ?? view.id}`}
+      className={`view-card is-${status} ${selected ? 'is-selected' : ''} ${locked ? 'is-locked' : ''}`}
+      aria-label={`View ${view.name ?? view.id} — ${status}`}
     >
       <header className="view-head" onClick={onSelect}>
         <strong>{view.name || view.id}</strong>

@@ -101,8 +101,8 @@ class BakeSettings(BaseModel):
     seam_blend_px: int = 6
     include_height: bool = False
     albedo_mode: AlbedoMode = AlbedoMode.PRESERVE_ART
-    coverage_accept_threshold: float = 0.85   # below this, propose repair views
-    max_repair_views: int = 4
+    coverage_accept_threshold: float = 0.85   # below this, report extrapolation
+    max_repair_views: int = 0                 # 0 = never auto-spend on extra repair views
 
 
 class RunSettings(BaseModel):
