@@ -98,6 +98,8 @@ export interface Run {
   updated_at?: string;
   seed?: number | string;
   budget?: number;
+  active_action?: string | null;
+  active_action_started_at?: number | null;
   mesh_path?: string;
   manifest?: unknown;
   [key: string]: unknown;

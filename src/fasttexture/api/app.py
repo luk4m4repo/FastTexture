@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import __version__
+from ..action_runtime import active_action, finish_action, start_action
 from ..core.errors import FastTextureError, sanitize
 from ..core.events import read_events
 from ..core.runstore import RunStore, list_runs
@@ -245,6 +246,9 @@ def create_app() -> FastAPI:
         store = _store(run_id)
         doc = store.load()
         data = serialize_run_doc(doc, store.dir)
+        active = active_action(run_id)
+        data["active_action"] = active["action"] if active else None
+        data["active_action_started_at"] = active["started_at"] if active else None
         run_md = store.dir / "RUN.md"
         data["run_md"] = run_md.read_text(encoding="utf-8") if run_md.exists() else ""
         return data
@@ -268,6 +272,14 @@ def create_app() -> FastAPI:
     @app.post("/api/runs/{run_id}/action", dependencies=[Depends(check_token)])
     async def post_action(run_id: str, body: ActionBody) -> dict[str, Any]:
         ctrl = _controller(run_id)
+        label = f"{body.action} · {body.view}" if body.view else body.action
+        if not start_action(run_id, label):
+            existing = active_action(run_id) or {}
+            raise HTTPException(
+                status_code=409,
+                detail=f"action already running on this run: {existing.get('action', 'busy')}. "
+                       "Wait for it to finish; progress is streaming in the live activity bar.",
+            )
         try:
             # Long stages (Blender conversion, geometry prep, image/PBR/bake)
             # must not block the event loop, otherwise SSE progress cannot stream.
@@ -277,6 +289,8 @@ def create_app() -> FastAPI:
         except FastTextureError as exc:
             code = 409 if "not allowed" in exc.message else 400
             raise HTTPException(status_code=code, detail=sanitize(exc.message)) from exc
+        finally:
+            finish_action(run_id)
 
     # ---- SSE ------------------------------------------------------------ #
     @app.get("/api/runs/{run_id}/events")

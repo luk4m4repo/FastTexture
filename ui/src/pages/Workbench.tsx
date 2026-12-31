@@ -139,7 +139,8 @@ export default function Workbench() {
   const centerRef = useRef<HTMLDivElement>(null);
   const [split, setSplit] = useState(50);
 
-  const live = shouldAutoRefresh(run);
+  const busyLabel = actionBusy ?? run?.active_action ?? null;
+  const live = shouldAutoRefresh(run) || Boolean(run?.active_action);
   const liveRef = useRef(live);
   liveRef.current = live;
 
@@ -325,8 +326,8 @@ export default function Workbench() {
           </ActionButton>
           <ActionButton
             variant="primary"
-            busy={nextBusy}
-            disabled={!run.next_action}
+            busy={nextBusy || Boolean(busyLabel)}
+            disabled={!run.next_action || Boolean(busyLabel)}
             onClick={() => void nextStep()}
           >
             ▶ {nextLabel}
@@ -334,15 +335,15 @@ export default function Workbench() {
         </div>
       </div>
 
-      {actionBusy && (
+      {busyLabel && (
         <div className="live-activity" role="status" aria-live="polite">
           <span className="live-spinner" aria-hidden="true" />
           <div className="live-activity-body">
-            <strong>Working — {actionBusy}</strong>
+            <strong>Working — {busyLabel}</strong>
             <span className="live-activity-msg">
               {liveEvents.length > 0
                 ? String(liveEvents[liveEvents.length - 1].message ?? '')
-                : 'Waiting for backend progress…'}
+                : 'Backend is running… waiting for the next progress message'}
             </span>
           </div>
           <span className="live-activity-count">
