@@ -100,6 +100,7 @@ export interface Run {
   budget?: number;
   active_action?: string | null;
   active_action_started_at?: number | null;
+  active_action_events_after?: number | null;
   mesh_path?: string;
   manifest?: unknown;
   [key: string]: unknown;

@@ -179,11 +179,12 @@ export const api = {
    * Open the SSE progress stream. Returns null when the browser cannot
    * subscribe (callers fall back to polling).
    */
-  events(id: string, onMessage: (data: string) => void): EventSource | null {
+  events(id: string, onMessage: (data: string) => void, after = 0): EventSource | null {
     if (isShareMode() || typeof EventSource === 'undefined') return null;
     try {
+      const q = after > 0 ? `?after=${encodeURIComponent(String(after))}` : '';
       const source = new EventSource(
-        `/api/runs/${encodeURIComponent(id)}/events`,
+        `/api/runs/${encodeURIComponent(id)}/events${q}`,
       );
       source.onmessage = (ev) => onMessage(ev.data);
       source.onerror = () => {

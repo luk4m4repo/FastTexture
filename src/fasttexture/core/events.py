@@ -20,6 +20,15 @@ def append_event(run_root: str | Path, event_type: str, data: dict[str, Any] | N
     return event
 
 
+def event_count(run_root: str | Path) -> int:
+    """Number of lines currently in events.jsonl (0 when missing)."""
+    path = Path(run_root) / "events.jsonl"
+    if not path.exists():
+        return 0
+    with open(path, encoding="utf-8") as fh:
+        return sum(1 for _ in fh)
+
+
 def read_events(run_root: str | Path, after: int = 0, limit: int = 500) -> list[tuple[int, dict[str, Any]]]:
     """Read events with line number > *after* (line numbers are 1-based)."""
     path = Path(run_root) / "events.jsonl"

@@ -140,6 +140,7 @@ export default function Workbench() {
   const [split, setSplit] = useState(50);
 
   const busyLabel = actionBusy ?? run?.active_action ?? null;
+  const activeAfter = run?.active_action_events_after ?? 0;
   const live = shouldAutoRefresh(run) || Boolean(run?.active_action);
   const liveRef = useRef(live);
   liveRef.current = live;
@@ -154,37 +155,45 @@ export default function Workbench() {
   useEffect(() => {
     if (!id) return;
     let lastRefresh = 0;
+    const replayingActiveAction = activeAfter > 0;
     // Ignore replayed historical events; run.logs already contains them.
     const connectedAt = Date.now() / 1000 - 1;
+    const seen = new Set<string>();
     const source = api.events(id, (data) => {
-      // Append new backend log events to the live stream (never HTML).
+      // SSE payload: {ts, type, data:{message, level, at, ...}}. Append log
+      // events to the live stream (plain text only, never HTML).
       let text = '';
       let node: string | undefined;
       let level = 'info';
       let tsSec: number | undefined;
-      let eventType = '';
       try {
         const parsed = JSON.parse(data) as Record<string, unknown>;
-        eventType = typeof parsed.type === 'string' ? parsed.type : '';
+        const rawInner = parsed.data;
+        const inner =
+          rawInner && typeof rawInner === 'object'
+            ? (rawInner as Record<string, unknown>)
+            : {};
         if (typeof parsed.ts === 'number') tsSec = parsed.ts;
-        if (eventType === 'log') {
+        const eventType = typeof parsed.type === 'string' ? parsed.type : '';
+        if (eventType === 'log' || eventType === 'progress') {
           text =
+            (typeof inner.message === 'string' && inner.message) ||
             (typeof parsed.message === 'string' && parsed.message) ||
-            (typeof parsed.msg === 'string' && parsed.msg) ||
-            '';
-        } else if (eventType !== 'status' && eventType !== 'progress') {
-          text =
-            (typeof parsed.message === 'string' && parsed.message) ||
-            (typeof parsed.msg === 'string' && parsed.msg) ||
             '';
         }
-        if (typeof parsed.node === 'string') node = parsed.node;
-        if (typeof parsed.level === 'string') level = parsed.level;
+        if (typeof inner.level === 'string') level = inner.level;
+        else if (typeof parsed.level === 'string') level = parsed.level;
+        if (typeof inner.node === 'string') node = inner.node;
+        else if (typeof parsed.node === 'string') node = parsed.node;
       } catch {
-        // Plain-text custom event (not JSON): ignore status chatter.
-        text = '';
+        // Plain-text custom event: keep only if it has useful text.
+        text = data.startsWith('{') ? '' : data;
       }
-      if (text && (tsSec == null || tsSec >= connectedAt)) {
+      if (text && (replayingActiveAction || tsSec == null || tsSec >= connectedAt)) {
+        // Dedupe across SSE reconnects (browser EventSource retries the same URL).
+        const key = `${tsSec ?? ''}|${text}`;
+        if (seen.has(key)) return;
+        seen.add(key);
         const entry = {
           ts: new Date((tsSec ?? Date.now() / 1000) * 1000).toISOString(),
           level,
@@ -192,7 +201,7 @@ export default function Workbench() {
           node,
         };
         useStore.setState((s) => ({
-          liveEvents: [...s.liveEvents, entry].slice(-250),
+          liveEvents: [...s.liveEvents, entry].slice(-300),
         }));
       }
       const now = Date.now();
@@ -200,9 +209,18 @@ export default function Workbench() {
         lastRefresh = now;
         void useStore.getState().refreshRun();
       }
-    });
+    }, activeAfter);
     return () => source?.close();
-  }, [id]);
+  }, [id, activeAfter]);
+
+  const serverActive = Boolean(run?.active_action);
+  const prevServerActive = useRef(false);
+  useEffect(() => {
+    if (prevServerActive.current && !serverActive && !actionBusy) {
+      useStore.setState({ liveEvents: [] });
+    }
+    prevServerActive.current = serverActive;
+  }, [serverActive, actionBusy]);
 
   /* ---- polling while live ---------------------------------------- */
   useEffect(() => {

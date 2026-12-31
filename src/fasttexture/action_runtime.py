@@ -15,11 +15,11 @@ _LOCK = threading.Lock()
 _ACTIVE: dict[str, dict[str, Any]] = {}
 
 
-def start_action(run_id: str, label: str) -> bool:
+def start_action(run_id: str, label: str, after: int = 0) -> bool:
     with _LOCK:
         if run_id in _ACTIVE:
             return False
-        _ACTIVE[run_id] = {"action": label, "started_at": time.time()}
+        _ACTIVE[run_id] = {"action": label, "started_at": time.time(), "after": int(after)}
         return True
 
 

@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .. import __version__
 from ..action_runtime import active_action, finish_action, start_action
 from ..core.errors import FastTextureError, sanitize
-from ..core.events import read_events
+from ..core.events import event_count, read_events
 from ..core.runstore import RunStore, list_runs
 from ..core.workspace import ensure_workspace, run_dir, workspace_root
 from ..pipeline.controller import RunController, create_run
@@ -249,6 +249,7 @@ def create_app() -> FastAPI:
         active = active_action(run_id)
         data["active_action"] = active["action"] if active else None
         data["active_action_started_at"] = active["started_at"] if active else None
+        data["active_action_events_after"] = active["after"] if active else None
         run_md = store.dir / "RUN.md"
         data["run_md"] = run_md.read_text(encoding="utf-8") if run_md.exists() else ""
         return data
@@ -273,7 +274,11 @@ def create_app() -> FastAPI:
     async def post_action(run_id: str, body: ActionBody) -> dict[str, Any]:
         ctrl = _controller(run_id)
         label = f"{body.action} · {body.view}" if body.view else body.action
-        if not start_action(run_id, label):
+        try:
+            after = event_count(ctrl.dir)
+        except Exception:
+            after = 0
+        if not start_action(run_id, label, after=after):
             existing = active_action(run_id) or {}
             raise HTTPException(
                 status_code=409,
