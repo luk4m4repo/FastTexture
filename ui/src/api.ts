@@ -199,30 +199,29 @@ export function normalizeRuns(payload: unknown): Run[] {
   return [];
 }
 
-/** Normalize GET /api/providers/status into boolean flags. */
+/** Normalize GET /api/providers/status into boolean flags (image + PBR). */
 export function normalizeProviders(
   payload: unknown,
 ): Record<string, boolean> {
   const out: Record<string, boolean> = {};
   if (!payload || typeof payload !== 'object') return out;
-  const rec = payload as Record<string, unknown>;
-  for (const [key, value] of Object.entries(rec)) {
-    if (typeof value === 'boolean') out[key] = value;
-    else if (value && typeof value === 'object') {
-      const sub = value as Record<string, unknown>;
-      const flag =
-        sub.configured ??
-        sub.ok ??
-        sub.enabled ??
-        sub.available ??
-        sub.ready;
-      if (typeof flag === 'boolean') out[key] = flag;
-      else if (typeof sub.configured === 'string')
-        out[key] = sub.configured !== '';
-    } else if (typeof value === 'string') {
-      out[key] = value.length > 0 && value !== '0';
+  const visit = (rec: Record<string, unknown>): void => {
+    for (const [key, value] of Object.entries(rec)) {
+      if (key === 'env') continue; // credential presence is shown in raw status
+      if (typeof value === 'boolean') {
+        out[key] = value;
+      } else if (value && typeof value === 'object') {
+        const sub = value as Record<string, unknown>;
+        const flag =
+          sub.configured ?? sub.ok ?? sub.enabled ?? sub.available ?? sub.ready;
+        if (typeof flag === 'boolean') out[key] = flag;
+        else visit(sub);
+      } else if (typeof value === 'string') {
+        out[key] = value.length > 0 && value !== '0';
+      }
     }
-  }
+  };
+  visit(payload as Record<string, unknown>);
   return out;
 }
 
