@@ -37,6 +37,7 @@ from ..core.schemas import (
 )
 from ..core.state_machine import NODE_IDS, check_action
 from ..core.workspace import (
+    atomic_write_json,
     ensure_run_dir,
     ensure_workspace,
     rel_to,
@@ -413,6 +414,7 @@ class RunController:
         outcome = self._generate_image(doc, kind="style_sheet", view_name="",
                                        prompt=prompt, refs=refs, meta=meta)
         if outcome["status"] == "pending":
+            self.store.log(doc, outcome["message"])
             return outcome["message"]
         if outcome["status"] == "failed":
             raise ProviderError(outcome["message"], provider=doc.settings.provider.value)
@@ -949,11 +951,23 @@ class RunController:
                 imported = self._try_finish_pending(doc, rec, view, kind, version)
                 if imported:
                     return imported
-                return {"status": "pending", "job_dir": rec.get("outputs", [""])[0],
-                        "key": key,
-                        "message": (f"waiting for manual web job "
-                                    f"{rec.get('outputs', [''])[0]} — save result.png "
-                                    "then run import-web (no paid calls)")}
+                # A pending web_manual job created as a fallback must not block
+                # a retry once the configured primary provider is usable again
+                # (e.g. an earlier provider error was fixed or a key was added).
+                retry_primary = False
+                if rec.get("provider") == "web_manual" and chain and chain[0] != "web_manual":
+                    try:
+                        primary = (self._image_override if self._image_override is not None
+                                   else get_image_provider(chain[0]))
+                        retry_primary = bool(primary.available())
+                    except Exception:
+                        retry_primary = False
+                if not retry_primary:
+                    return {"status": "pending", "job_dir": rec.get("outputs", [""])[0],
+                            "key": key,
+                            "message": (f"waiting for manual web job "
+                                        f"{rec.get('outputs', [''])[0]} — save result.png "
+                                        "then run import-web (no paid calls)")}
 
         last_error = ""
         # one key everywhere: controller job record, job folder and importer
@@ -1011,6 +1025,16 @@ class RunController:
 
         out_dir = run_root / "generated_views" / (view_name or "style") / f"v{version}"
         out_dir.mkdir(parents=True, exist_ok=True)
+        # If this job previously fell back to a pending manual web job, mark
+        # that manual job superseded once the API provider succeeds.
+        prev_manual_dir = ""
+        if job_path.exists():
+            try:
+                prev = json.loads(job_path.read_text(encoding="utf-8"))
+                if prev.get("status") == "pending" and prev.get("provider") == "web_manual":
+                    prev_manual_dir = str((prev.get("outputs") or [""])[0] or "")
+            except (OSError, json.JSONDecodeError):
+                prev_manual_dir = ""
         ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(
             result.mime, ".png")
         img_path = out_dir / f"image{ext}"
@@ -1030,6 +1054,17 @@ class RunController:
         }
         job_path.parent.mkdir(parents=True, exist_ok=True)
         job_path.write_text(json.dumps(rec, indent=2, default=str), encoding="utf-8")
+        if prev_manual_dir:
+            meta_path = self.dir / prev_manual_dir / "job.json"
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if meta.get("status") == "pending":
+                    meta["status"] = "superseded"
+                    meta["superseded_at"] = _now()
+                    meta["superseded_by"] = rec["provider"]
+                    atomic_write_json(meta_path, meta)
+            except (OSError, json.JSONDecodeError):
+                pass
         if result.paid:
             budgets.record(doc, paid=True, cost=result.cost_usd)
         return {"status": "done", "path": rel, "version": version,
