@@ -1,4 +1,4 @@
-"""API smoke test: the documented endpoint surface works end to end."""
+﻿"""API smoke test: the documented endpoint surface works end to end."""
 from __future__ import annotations
 
 import json
@@ -93,7 +93,7 @@ def test_api_smoke(client: TestClient):
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("image/png")
 
-    # ---- share before it's ready → 409 with guidance ---------------------- #
+    # ---- share before it's ready â†’ 409 with guidance ---------------------- #
     r = client.get(f"/api/runs/{run_id}/share")
     assert r.status_code == 409
     assert r.json()["detail"]
@@ -104,7 +104,7 @@ def test_api_smoke(client: TestClient):
     assert runs[0]["run_id"] == run_id
     assert "budget" in runs[0]
 
-    # ---- unknown run → 404 ------------------------------------------------- #
+    # ---- unknown run â†’ 404 ------------------------------------------------- #
     assert client.get("/api/runs/nope").status_code == 404
     assert client.get("/api/artifacts/nope/x.png").status_code == 404
 
@@ -185,7 +185,7 @@ def test_app_settings_blender_and_write_only_keys(client: TestClient, workspace:
     fake_blender.write_text("fake", encoding="utf-8")
     body = {
         "blender_path": str(fake_blender),
-        "opencode_api_key": "oc_sk_unit_test_fake_value",
+        "opencode_api_key": "unit_test_fake_opencode_value",
     }
     r = client.put("/api/settings", json=body)
     assert r.status_code == 200, r.text
@@ -194,16 +194,16 @@ def test_app_settings_blender_and_write_only_keys(client: TestClient, workspace:
     assert updated["blender_available"] is True
     assert updated["keys_configured"]["opencode"] is True
     # write-only: credential value never returned in API or stored in status
-    assert "oc_sk_unit_test_fake_value" not in r.text
+    assert "unit_test_fake_opencode_value" not in r.text
     env_text = (workspace / ".env").read_text(encoding="utf-8")
-    assert "OPENCODE_API_KEY=oc_sk_unit_test_fake_value" in env_text
+    assert "OPENCODE_API_KEY=unit_test_fake_opencode_value" in env_text
     assert "FASTTEXTURE_BLENDER=" in env_text
     assert client.get("/api/providers/status").json()["image"]["opencode"] is True
 
     # blank API key leaves the existing key untouched
     r = client.put("/api/settings", json={"opencode_api_key": ""})
     assert r.status_code == 200
-    assert "OPENCODE_API_KEY=oc_sk_unit_test_fake_value" in (workspace / ".env").read_text(encoding="utf-8")
+    assert "OPENCODE_API_KEY=unit_test_fake_opencode_value" in (workspace / ".env").read_text(encoding="utf-8")
 
     # bad Blender path is rejected without clobbering settings
     r = client.put("/api/settings", json={"blender_path": str(tmp_path / "missing.exe")})
@@ -214,3 +214,4 @@ def test_app_settings_blender_and_write_only_keys(client: TestClient, workspace:
     # restart endpoint is unavailable through an unmanaged TestClient
     r = client.post("/api/admin/restart")
     assert r.status_code == 409
+
