@@ -78,8 +78,10 @@ def vertex_ao(mesh: Mesh, rays: int = 12, seed: int = 0) -> np.ndarray:
 
     budget_rays = max(4, min(rays, MAX_TESTS // max(1, n_verts * len(faces))))
     if n_verts * len(faces) * budget_rays > MAX_TESTS:
-        # large mesh: compute a subset and interpolate by nearest vertex
-        idx = np.linspace(0, n_verts - 1, min(SUBSET, n_verts)).astype(np.int32)
+        # Large mesh: bound both sampled vertices and rays so AO stays interactive.
+        max_subset = max(24, MAX_TESTS // max(1, len(faces) * budget_rays))
+        subset_n = min(SUBSET, n_verts, max_subset)
+        idx = np.linspace(0, n_verts - 1, subset_n).astype(np.int32)
         sub = _ao_for(mesh, idx, budget_rays, tris, eps, seed, adjacency)
         ao = np.empty(n_verts, np.float32)
         # nearest subset vertex by position (cheap: use sorted x as proxy + refine)
