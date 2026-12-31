@@ -1,0 +1,1098 @@
+"""Run controller: state machine execution, idempotent provider calls,
+registration gates, PBR fallback, coverage repair, packaging/sharing.
+
+Only registered, typed actions run here; nothing executes arbitrary code.
+Paid calls are content-hash idempotent: repeating ``next`` never duplicates
+a paid job.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+from ..core import budgets, events
+from ..core.errors import (
+    BudgetExceeded,
+    ProviderError,
+    StateError,
+    ValidationError,
+)
+from ..core.hashing import content_hash, file_hash
+from ..core.runstore import RunStore, new_run_id, now_iso, slugify
+from ..core.schemas import (
+    ImageProviderName,
+    PBRProviderName,
+    RegistrationResult,
+    RunDoc,
+    RunSettings,
+    RunState,
+    ViewRecord,
+    ViewStatus,
+)
+from ..core.state_machine import NODE_IDS, check_action
+from ..core.workspace import (
+    ensure_run_dir,
+    ensure_workspace,
+    rel_to,
+    safe_join,
+    sanitize_filename,
+)
+from ..providers.base import ImageRequest, ImageResult, cost_per_image
+from ..providers.registry import get_image_provider
+from . import packaging, prompts, webjobs
+from . import share as share_mod
+from .pbr_stage import run_pbr_for_view
+from .registration import register_view
+
+# providers tried in order when the configured one fails (every fallback logged)
+_PROVIDER_CHAIN: dict[str, list[str]] = {
+    "gemini": ["gemini", "opencode", "web_manual"],
+    "opencode": ["opencode", "web_manual"],
+    "web_manual": ["web_manual"],
+    "demo": ["demo"],
+}
+
+
+def _now() -> str:
+    return now_iso()
+
+
+# --------------------------------------------------------------------------- #
+# run creation
+# --------------------------------------------------------------------------- #
+def _image_provider_enum(name: str) -> ImageProviderName:
+    """Accept the public `web` alias as well as the internal `web_manual` name."""
+    if name == "web":
+        name = "web_manual"
+    try:
+        return ImageProviderName(name)
+    except ValueError as exc:
+        raise ValidationError(f"unknown image provider: {name!r}") from exc
+
+
+def create_run(
+    root: str | Path | None = None,
+    *,
+    name: str = "asset",
+    mesh_path: str | Path | None = None,
+    reference_paths: Iterable[str | Path] | None = None,
+    provider: str = "demo",
+    art_direction: str = "",
+    auto_approve: bool = False,
+    demo: bool = False,
+    views: int = 10,
+    seed: int = 0,
+    pbr_provider: str = "derived",
+    settings: RunSettings | None = None,
+) -> str:
+    """Create a new run folder and its versioned run.json (state=intake)."""
+    ws = ensure_workspace(root)
+    try:
+        _image_provider_enum(provider)
+    except ValueError as exc:
+        raise ValidationError(f"unknown image provider: {provider!r}") from exc
+    try:
+        PBRProviderName(pbr_provider)
+    except ValueError as exc:
+        raise ValidationError(f"unknown PBR provider: {pbr_provider!r}") from exc
+
+    if demo:
+        from ..demo.sample import build_sample_assets
+
+        mesh_rel, ref_rels = build_sample_assets(ws, name=name or "demo_sample")
+        mesh_path = mesh_rel
+        reference_paths = ref_rels
+        if not art_direction:
+            art_direction = DEFAULT_ART_DIRECTION
+
+    if not mesh_path:
+        raise ValidationError("a mesh is required (or demo=true for the built-in sample)")
+
+    name = name or Path(str(mesh_path)).stem
+    run_id = new_run_id(name, ws)
+    run_root = ensure_run_dir(run_id, ws)
+
+    # copy mesh + refs into the run folder (immutability, share sanitization)
+    mp = Path(str(mesh_path))
+    if mp.is_absolute():
+        src_mesh = mp.resolve()          # CLI convenience: operator's own file
+        if not src_mesh.exists():
+            raise ValidationError(f"mesh not found: {src_mesh.name}")
+    else:
+        src_mesh = safe_join(ws, str(mp))  # workspace-jailed (API path)
+        if not src_mesh.exists():
+            raise ValidationError(f"mesh not found inside workspace: {mp}")
+    mesh_dest = run_root / "inputs" / sanitize_filename(src_mesh.name, "mesh.obj")
+    shutil.copy2(src_mesh, mesh_dest)
+
+    ref_rels_out: list[str] = []
+    for i, ref in enumerate(reference_paths or []):
+        ref_p = Path(str(ref))
+        if not ref_p.is_absolute():
+            ref_p = safe_join(ws, str(ref))
+        if not ref_p.exists():
+            raise ValidationError(f"reference image not found: {ref_p.name}")
+        dest = run_root / "refs" / f"{i:02d}_{sanitize_filename(ref_p.name)}"
+        shutil.copy2(ref_p, dest)
+        ref_rels_out.append(rel_to(run_root, dest))
+
+    if settings is None:
+        settings = RunSettings(
+            provider=_image_provider_enum(provider),
+            pbr_provider=PBRProviderName(pbr_provider),
+            seed=seed,
+            views=views if views in (6, 10) else 10,
+            auto_approve=auto_approve,
+            style_review=not auto_approve,
+        )
+    else:
+        settings.provider = _image_provider_enum(provider)
+        settings.auto_approve = auto_approve
+
+    from ..geometry.cameras import view_names
+
+    doc = RunDoc(
+        run_id=run_id,
+        name=name,
+        created_at=_now(),
+        state=RunState.INTAKE,
+        asset=_asset_info(name, mesh_dest, run_root),
+        settings=settings,
+        art_direction_path="art_direction.md",
+        refs=ref_rels_out,
+        views=[
+            ViewRecord(name=vn, index=i, created_at=_now(), updated_at=_now())
+            for i, vn in enumerate(view_names(settings.views))
+        ],
+    )
+    (run_root / "art_direction.md").write_text(
+        art_direction or DEFAULT_ART_DIRECTION, encoding="utf-8")
+
+    store = RunStore(run_id, ws)
+    store.log(doc, f"run created (provider={settings.provider.value}, "
+                   f"pbr={settings.pbr_provider.value}, views={settings.views})")
+    store.rebuild_nodes(doc)
+    store.save(doc, emit=True)
+    return run_id
+
+
+def _asset_info(name: str, mesh_dest: Path, run_root: Path) -> Any:
+    from ..core.schemas import AssetInfo
+
+    return AssetInfo(name=slugify(name, "asset"), mesh_path=rel_to(run_root, mesh_dest),
+                     mesh_format=mesh_dest.suffix.lower().lstrip("."))
+
+
+DEFAULT_ART_DIRECTION = """# Art direction
+
+Describe the object, palette, materials, wear level and any decals/markings
+that must be preserved. Example:
+
+- Sci-fi courier drone, matte white shell with orange trim
+- Brushed aluminium joints, dark rubber grips
+- Stencilled numbers on both sides, small warning labels
+- Clean to slightly worn; no heavy damage
+"""
+
+
+# --------------------------------------------------------------------------- #
+# controller
+# --------------------------------------------------------------------------- #
+class RunController:
+    def __init__(self, run_id: str, root: str | Path | None = None,
+                 image_provider: Any = None, pbr_provider: Any = None) -> None:
+        self.store = RunStore(run_id, root)
+        self.run_id = run_id
+        self._image_override = image_provider
+        self._pbr_override = pbr_provider
+        self._mask_cache: dict[str, np.ndarray] = {}
+
+    # ------------------------------------------------------------------ #
+    @property
+    def dir(self) -> Path:
+        return self.store.dir
+
+    def load(self) -> RunDoc:
+        return self.store.load()
+
+    # ------------------------------------------------------------------ #
+    # action dispatch
+    # ------------------------------------------------------------------ #
+    def action(self, action: str, *, view: str | None = None, note: str | None = None,
+               locked: bool | None = None) -> dict[str, Any]:
+        doc = self.store.load()
+        check_action(doc.state, action)
+        result: dict[str, Any] = {"action": action, "run_id": self.run_id}
+
+        try:
+            if action == "next":
+                result["message"] = self._next(doc)
+            elif action == "approve_style":
+                result["message"] = self._approve_style(doc)
+            elif action == "retry":
+                result["message"] = self._retry(doc, view=view, note=note)
+            elif action == "bake":
+                result["message"] = self._do_bake(doc)
+            elif action == "package":
+                result["message"] = self._do_package(doc)
+            elif action == "share":
+                result["message"] = self._do_share(doc)
+            elif action == "lock":
+                result["message"] = self._set_lock(doc, view, bool(locked))
+            elif action == "accept_view":
+                result["message"] = self._accept_view(doc, view, note)
+            elif action == "reject_view":
+                result["message"] = self._reject_view(doc, view, note)
+            elif action == "web_jobs":
+                result["message"] = self._web_jobs(doc)
+            elif action == "import_web":
+                result["message"] = self._import_web(doc)
+            else:  # pragma: no cover - allowlist enforced by state_machine
+                raise StateError(f"unknown action: {action!r}")
+        finally:  # always persist (view failures, budget errors, logs)
+            self._finalize(doc)
+
+        result["state"] = doc.state.value
+        result["next_action"] = doc.next_action
+        return result
+
+    def _finalize(self, doc: RunDoc) -> None:
+        self.store.rebuild_nodes(doc)
+        self.store.save(doc)
+
+    # ------------------------------------------------------------------ #
+    # state units
+    # ------------------------------------------------------------------ #
+    def _next(self, doc: RunDoc) -> str:
+        st = doc.state
+        if st == RunState.INTAKE:
+            self._check_intake(doc)
+            doc.state = RunState.PREPARE
+            return "mesh and references validated — preparing geometry (free)"
+        if st == RunState.PREPARE:
+            return self._do_prepare(doc)
+        if st == RunState.STYLE_DRAFT:
+            return self._style_unit(doc)
+        if st == RunState.NEEDS_STYLE_REVIEW:
+            if doc.settings.auto_approve:
+                return self._approve_style(doc)
+            raise StateError("style review pending — approve the look (action: approve_style) "
+                             "or edit art_direction.md first")
+        if st == RunState.VIEWS:
+            return self._views_unit(doc)
+        if st == RunState.PBR:
+            return self._pbr_unit(doc)
+        if st == RunState.BAKE:
+            return self._do_bake(doc)
+        if st == RunState.COVERAGE:
+            return self._coverage_unit(doc)
+        if st == RunState.PACKAGE:
+            return self._do_package(doc)
+        if st == RunState.SHARE:
+            return self._do_share(doc)
+        if st == RunState.DONE:
+            raise StateError("run is complete — re-bake or re-share as needed")
+        raise StateError(f"cannot advance from state {st.value!r}")
+
+    # ---- intake / prepare ---------------------------------------------- #
+    def _check_intake(self, doc: RunDoc) -> None:
+        mesh = safe_join(self.dir, doc.asset.mesh_path)
+        if not mesh.exists():
+            raise ValidationError(f"mesh missing: {doc.asset.mesh_path}")
+        for ref in doc.refs:
+            if not (self.dir / ref).exists():
+                raise ValidationError(f"reference missing: {ref}")
+
+    def _do_prepare(self, doc: RunDoc) -> str:
+        from ..geometry.views import prepare_geometry
+
+        events.append_event(self.dir, "progress", {"stage": "prepare", "run_id": self.run_id})
+        summary = prepare_geometry(self.store, doc)
+        # pick the two most informative (dissimilar) views for the style draft
+        drafts = self._choose_draft_views(doc)
+        node = doc.node("style_draft")
+        if node:
+            node.params["draft_views"] = drafts
+        msg = (f"geometry ready: {summary['triangles']} tris, "
+               f"{len(summary['cameras'])} cameras, style draft will use {', '.join(drafts)}")
+        doc.state = RunState.STYLE_DRAFT
+        self.store.log(doc, msg)
+        return msg
+
+    def _choose_draft_views(self, doc: RunDoc) -> list[str]:
+        names = [v.name for v in doc.views]
+        if len(names) < 2:
+            return names
+        masks = {n: self._small_mask(n) for n in names}
+        best, best_iou = (names[0], names[1]), 1.0
+        for i in range(len(names)):
+            for j in range(i + 1, len(names)):
+                iou = self._iou(masks[names[i]], masks[names[j]])
+                if iou < best_iou:
+                    best, best_iou = (names[i], names[j]), iou
+        return list(best)
+
+    # ---- style draft ---------------------------------------------------- #
+    def _style_unit(self, doc: RunDoc) -> str:
+        # 1) register any drafts that already came back (e.g. imported web jobs)
+        node = doc.node("style_draft")
+        drafts: list[str] = list((node.params.get("draft_views") if node else []) or [])
+        if not drafts:
+            drafts = self._choose_draft_views(doc)
+            if node:
+                node.params["draft_views"] = drafts
+        for name in drafts:
+            v = doc.view(name)
+            if v and v.generated and v.status == ViewStatus.GENERATED:
+                self._register(doc, v)
+
+        pending_jobs = [d for d in drafts if self._has_pending_job(doc, d)]
+        if pending_jobs:
+            return f"waiting for manual web job(s): {', '.join(pending_jobs)} — import-web when saved"
+
+        # 2) style sheet
+        if not doc.style_sheet or not (self.dir / doc.style_sheet).exists():
+            return self._gen_style_sheet(doc)
+
+        # 3) one draft view per call
+        for name in drafts:
+            v = doc.view(name)
+            if v is None:
+                continue
+            if v.status in {ViewStatus.ACCEPTED, ViewStatus.REJECTED, ViewStatus.NEEDS_REVIEW}:
+                continue
+            if v.generated and v.status == ViewStatus.GENERATED:
+                self._register(doc, v)
+                continue
+            if v.status in {ViewStatus.PENDING, ViewStatus.STALE, ViewStatus.FAILED,
+                            ViewStatus.GENERATING}:
+                return self._gen_view(doc, v, role="draft")
+
+        # 4) drafts resolved → operator gate (or auto-approve)
+        states = {doc.view(d).status for d in drafts if doc.view(d)}
+        if any(s in {ViewStatus.PENDING, ViewStatus.GENERATING, ViewStatus.GENERATED} for s in states):
+            return "draft views still in progress"
+        if any(s == ViewStatus.NEEDS_REVIEW for s in states) and not doc.settings.auto_approve:
+            doc.state = RunState.NEEDS_STYLE_REVIEW
+            return "draft views registered — review them and approve the style"
+        if doc.settings.auto_approve or not doc.settings.style_review:
+            return self._approve_style(doc)
+        doc.state = RunState.NEEDS_STYLE_REVIEW
+        return "style draft complete — operator approval required (action: approve_style)"
+
+    def _gen_style_sheet(self, doc: RunDoc) -> str:
+        art = prompts.read_art_direction(self.dir, doc.art_direction_path)
+        names = [v.name for v in doc.views]
+        prompt = prompts.style_sheet_prompt(art, names, cols=3 if len(names) <= 6 else 5)
+        refs: list[Path] = [self.dir / r for r in doc.refs]
+        turnaround = self.dir / "view_packets" / "clay_turnaround.png"
+        if turnaround.exists():
+            refs.append(turnaround)
+        meta: dict[str, Any] = {
+            "kind": "style_sheet",
+            "run_root": str(self.dir),
+            "run_id": self.run_id,
+            "panels": [
+                {"name": v.name,
+                 "clay": str(self.dir / "view_packets" / v.name / "clay.png"),
+                 "material_id": str(self.dir / "view_packets" / v.name / "material_id.png")}
+                for v in doc.views
+            ],
+            "materials": self._material_names(),
+            "palette": self._material_palette(),
+            "turnaround_refs": [str(turnaround)] if turnaround.exists() else [],
+        }
+        outcome = self._generate_image(doc, kind="style_sheet", view_name="",
+                                       prompt=prompt, refs=refs, meta=meta)
+        if outcome["status"] == "pending":
+            return outcome["message"]
+        if outcome["status"] == "failed":
+            raise ProviderError(outcome["message"], provider=doc.settings.provider.value)
+        doc.style_sheet = outcome["path"]
+        node = doc.node("style_draft")
+        if node:
+            node.params["sheet_version"] = outcome.get("version", 1)
+        self.store.log(doc, f"style sheet generated ({outcome['provider']})")
+        return f"style sheet ready: {outcome['path']} — next: draft views"
+
+    # ---- views ---------------------------------------------------------- #
+    def _views_unit(self, doc: RunDoc) -> str:
+        # register anything that arrived (imports, crashes)
+        for v in doc.views:
+            if v.generated and v.status in {ViewStatus.GENERATED, ViewStatus.GENERATING}:
+                self._register(doc, v)
+
+        waiting = [v.name for v in doc.views if v.status == ViewStatus.NEEDS_REVIEW]
+        if waiting:
+            return (f"view(s) need review: {', '.join(waiting)} — "
+                    "accept_view / reject_view, then continue")
+
+        pending = [v for v in doc.views
+                   if v.status in {ViewStatus.PENDING, ViewStatus.STALE,
+                                   ViewStatus.FAILED, ViewStatus.GENERATING}]
+        if pending:
+            target = self._choose_next_view(doc, pending)
+            return self._gen_view(doc, target, role="view")
+
+        accepted = [v for v in doc.views if v.status == ViewStatus.ACCEPTED]
+        if not accepted:
+            raise ValidationError("no accepted views — retry rejected views or fix registration")
+        rejected = [v.name for v in doc.views if v.status == ViewStatus.REJECTED]
+        msg = f"all views resolved ({len(accepted)} accepted" + (
+            f", {len(rejected)} rejected" if rejected else "") + ") — moving to PBR"
+        doc.state = RunState.PBR
+        self.store.log(doc, msg)
+        return msg
+
+    def _choose_next_view(self, doc: RunDoc, pending: list[ViewRecord]) -> ViewRecord:
+        accepted = [v for v in doc.views if v.status == ViewStatus.ACCEPTED]
+        if not accepted:
+            return pending[0]
+        acc_masks = [self._small_mask(v.name) for v in accepted]
+        best, best_score = pending[0], -1.0
+        for cand in pending:
+            m = self._small_mask(cand.name)
+            score = max(self._iou(m, am) for am in acc_masks)
+            if score > best_score:
+                best, best_score = cand, score
+        return best
+
+    def _best_overlap(self, doc: RunDoc, view: ViewRecord) -> ViewRecord | None:
+        accepted = [v for v in doc.views
+                    if v.status == ViewStatus.ACCEPTED and v.name != view.name and v.generated]
+        if not accepted:
+            return None
+        m = self._small_mask(view.name)
+        best, best_iou = accepted[0], -1.0
+        for acc in accepted:
+            iou = self._iou(m, self._small_mask(acc.name))
+            if iou > best_iou:
+                best, best_iou = acc, iou
+        return best
+
+    def _gen_view(self, doc: RunDoc, view: ViewRecord, *, role: str) -> str:
+        art = prompts.read_art_direction(self.dir, doc.art_direction_path)
+        overlap = self._best_overlap(doc, view)
+        prompt = prompts.view_prompt(art, view.name,
+                                     overlap_view=overlap.name if overlap else None)
+        refs: list[Path] = []
+        if doc.style_sheet and (self.dir / doc.style_sheet).exists():
+            refs.append(self.dir / doc.style_sheet)
+        clay = self.dir / "view_packets" / view.name / "clay.png"
+        if clay.exists():
+            refs.append(clay)
+        if doc.refs:
+            refs.append(self.dir / doc.refs[0])
+        if overlap and overlap.generated:
+            refs.append(self.dir / overlap.generated)
+
+        meta = {"kind": "view", "view": view.name, "run_root": str(self.dir),
+                "run_id": self.run_id, "role": role,
+                "clay": str(clay),
+                "material_id": str(self.dir / "view_packets" / view.name / "material_id.png"),
+                "materials": self._material_names(),
+                "palette": self._material_palette()}
+        view.status = ViewStatus.GENERATING
+        outcome = self._generate_image(doc, kind="view", view_name=view.name,
+                                       prompt=prompt, refs=refs, meta=meta,
+                                       view=view)
+        if outcome["status"] == "pending":
+            view.status = ViewStatus.PENDING
+            view.note = f"manual web job pending: {outcome.get('job_dir', '')}"
+            return outcome["message"]
+        if outcome["status"] == "failed":
+            view.status = ViewStatus.FAILED
+            view.error = outcome["message"]
+            raise ProviderError(f"view {view.name}: {outcome['message']}",
+                                provider=doc.settings.provider.value)
+        view.generated = outcome["path"]
+        view.version = outcome["version"]
+        view.provider = outcome["provider"]
+        view.seed = doc.settings.seed
+        view.cost_usd += outcome.get("cost", 0.0)
+        view.job_key = outcome.get("key")
+        view.error = None
+        view.updated_at = _now()
+        self._register(doc, view)
+        return f"view {view.name}: {view.registration.decision if view.registration else 'generated'}" \
+               f" (IoU {view.registration.iou:.3f})" if view.registration else f"view {view.name} generated"
+
+    def _register(self, doc: RunDoc, view: ViewRecord) -> RegistrationResult:
+        mask = self.dir / "view_packets" / view.name / "mask.png"
+        overlay = self.dir / "view_packets" / view.name / "registration_overlay.png"
+        reg = register_view(self.dir / view.generated, mask, overlay_path=overlay,
+                            view_name=view.name)
+        reg.overlay = rel_to(self.dir, overlay)
+        view.registration = reg
+        auto = doc.settings.auto_approve
+        if reg.decision == "accept" or (auto and reg.decision == "needs_review"):
+            view.status = ViewStatus.ACCEPTED
+            if auto and reg.decision == "needs_review":
+                view.note = "auto-approved after review band"
+        elif reg.decision == "needs_review":
+            view.status = ViewStatus.NEEDS_REVIEW
+        else:
+            view.status = ViewStatus.REJECTED
+        view.updated_at = _now()
+        self.store.log(doc, f"registration {view.name}: {reg.decision} (IoU {reg.iou:.3f})",
+                       level="info" if reg.decision != "reject" else "warning")
+        return reg
+
+    # ---- PBR ------------------------------------------------------------- #
+    def _pbr_unit(self, doc: RunDoc) -> str:
+        target = next((v for v in doc.views
+                       if v.status == ViewStatus.ACCEPTED and v.generated and not v.pbr
+                       and not (v.note or "").startswith("pbr_failed")), None)
+        if target is None:
+            done = sum(1 for v in doc.views if v.pbr)
+            doc.state = RunState.BAKE
+            return f"PBR complete for {done} view(s) — ready to bake (free)"
+        if doc.settings.pbr_provider == PBRProviderName.FAL:
+            budgets.check(doc, paid=True)
+        try:
+            rec = run_pbr_for_view(self.store, doc, target)
+        except (ProviderError, ValidationError) as exc:
+            # per-channel fallback already applied inside pbr_stage; only a
+            # total failure lands here — keep the run alive and skip ahead
+            self.store.add_error(doc, stage=f"pbr:{target.name}", message=str(exc.message),
+                                 provider=doc.settings.pbr_provider.value,
+                                 fallback="derived-unavailable")
+            target.note = "pbr_failed"
+            return (f"PBR failed for {target.name} — run skipped it; "
+                    "check errors and retry the view if needed")
+        note = " (fallback used)" if rec.fallback_used else ""
+        return f"PBR for {target.name} done via {rec.provider}{note} — next view or bake"
+
+    # ---- coverage -------------------------------------------------------- #
+    def _coverage_unit(self, doc: RunDoc) -> str:
+        from ..coverage.report import build_coverage_report, save_report, summarize
+
+        if doc.latest_bake is None:
+            raise ValidationError("no bake yet")
+        report = build_coverage_report(self.store, doc, doc.latest_bake)
+        threshold = doc.settings.bake.coverage_accept_threshold
+        below = report.observed_frac < threshold
+        repairs_made = sum(1 for v in doc.views if v.source == "repair")
+        can_repair = (below and report.proposals
+                      and repairs_made < doc.settings.bake.max_repair_views)
+        if can_repair:
+            self._schedule_repairs(doc, report)
+            rel = save_report(self.store, report)
+            doc.coverage = summarize(report, accepted_extrapolation=False)
+            doc.state = RunState.VIEWS
+            msg = (f"coverage {report.observed_frac * 100:.1f}% < {threshold * 100:.0f}% — "
+                   f"scheduled {min(len(report.proposals), doc.settings.bake.max_repair_views - repairs_made)} "
+                   f"repair view(s) (report: {rel})")
+            self.store.log(doc, msg, level="warning")
+            return msg
+        if below:
+            report.accepted_extrapolation = True
+        rel = save_report(self.store, report)
+        doc.coverage = summarize(report, accepted_extrapolation=below)
+        doc.state = RunState.PACKAGE
+        msg = (f"coverage {report.observed_frac * 100:.1f}% "
+               + ("— extrapolation accepted" if below else "OK")
+               + f" (report: {rel}) — packaging")
+        self.store.log(doc, msg, level="warning" if below else "info")
+        return msg
+
+    def _schedule_repairs(self, doc: RunDoc, report: Any) -> None:
+        from ..geometry.cameras import add_repair_cameras, load_cameras, save_cameras
+        from ..geometry.mesh import Mesh
+        from ..geometry.views import render_camera_guides
+
+        cams_path = self.dir / "geometry" / "cameras.json"
+        cams = load_cameras(cams_path)
+        repairs = [p.model_dump() for p in report.proposals]
+        already = {c["name"] for c in cams}
+        repairs = [r for r in repairs if r["name"] not in already]
+        max_new = doc.settings.bake.max_repair_views - sum(
+            1 for v in doc.views if v.source == "repair")
+        repairs = repairs[:max(0, max_new)]
+        if not repairs:
+            return
+        new_cams = add_repair_cameras(cams, repairs)
+        save_cameras(cams_path, new_cams, doc.settings.clay_resolution)
+        mesh = Mesh.load_npz(self.dir / "geometry" / "mesh_packet.npz")
+        from ..core.hashing import file_hash
+
+        mesh_hash = file_hash(self.dir / "geometry" / "mesh_packet.npz")
+        for cam in new_cams[len(cams):]:
+            render_camera_guides(self.dir, mesh, cam,
+                                 doc.settings.clay_resolution, mesh_hash)
+            doc.views.append(ViewRecord(
+                name=cam["name"], index=len(doc.views), source="repair",
+                status=ViewStatus.PENDING,
+                clay=f"view_packets/{cam['name']}/clay.png",
+                packet=f"view_packets/{cam['name']}/view_packet.json",
+                created_at=_now(), updated_at=_now(),
+            ))
+
+    # ---- package / share -------------------------------------------------- #
+    def _do_bake(self, doc: RunDoc) -> str:
+        from ..bake import run_bake
+
+        events.append_event(self.dir, "progress", {"stage": "bake", "run_id": self.run_id})
+        bake = run_bake(self.store, doc)
+        doc.bakes.append(bake)
+        doc.latest_bake = bake.version
+        doc.latest_preview_glb = None
+        self.store.clear_stale(doc, ["surface_bake", "geometry_maps", "coverage_repair"])
+        doc.state = RunState.COVERAGE
+        obs = bake.stats.get("observed_frac", 0)
+        msg = f"bake v{bake.version} done ({bake.stats.get('atlas_size')}px, observed {obs * 100:.1f}%)"
+        self.store.log(doc, msg)
+        return msg
+
+    def _do_package(self, doc: RunDoc) -> str:
+        events.append_event(self.dir, "progress", {"stage": "package", "run_id": self.run_id})
+        result = packaging.run_package(self.store, doc)
+        doc.latest_preview_glb = result.get("preview_glb")
+        node = doc.node("package")
+        if node:
+            node.artifacts = [v for v in result.values() if isinstance(v, str)] + \
+                             [p for p in result.get("textures", {}).values()]
+        self.store.clear_stale(doc, ["package"])
+        doc.state = RunState.SHARE
+        msg = f"package ready (manifest, contact sheet, {len(result['textures'])} textures)"
+        self.store.log(doc, msg)
+        return msg
+
+    def _do_share(self, doc: RunDoc) -> str:
+        events.append_event(self.dir, "progress", {"stage": "share", "run_id": self.run_id})
+        rel = share_mod.run_share(self.store, doc)
+        self.store.clear_stale(doc, ["share"])
+        doc.state = RunState.DONE
+        msg = f"share bundle exported: {rel}"
+        self.store.log(doc, msg)
+        return msg
+
+    # ---- review / locks --------------------------------------------------- #
+    def _approve_style(self, doc: RunDoc) -> str:
+        if doc.state not in {RunState.NEEDS_STYLE_REVIEW, RunState.STYLE_DRAFT}:
+            raise StateError(f"cannot approve style in state {doc.state.value!r}")
+        drafts = _draft_names(doc)
+        if drafts:
+            unresolved = [n for n in drafts
+                          if doc.view(n) is None
+                          or doc.view(n).status not in {ViewStatus.ACCEPTED, ViewStatus.REJECTED}]
+            if unresolved:
+                raise StateError(f"draft view(s) not resolved yet: {', '.join(unresolved)}")
+        doc.style_approved = True
+        self.store.clear_stale(doc, ["style_draft"])
+        doc.state = RunState.VIEWS
+        self.store.log(doc, "style approved — view production")
+        return "style approved — generating remaining views"
+
+    def _set_lock(self, doc: RunDoc, view: str | None, locked: bool) -> str:
+        if not view:
+            raise ValidationError("lock requires a view name")
+        rec = doc.view(view)
+        if rec is None:
+            raise ValidationError(f"unknown view: {view}")
+        rec.locked = locked
+        return f"view {view} {'locked' if locked else 'unlocked'}"
+
+    def _accept_view(self, doc: RunDoc, view: str | None, note: str | None) -> str:
+        if not view:
+            raise ValidationError("accept_view requires a view name")
+        rec = doc.view(view)
+        if rec is None:
+            raise ValidationError(f"unknown view: {view}")
+        if not rec.generated:
+            raise ValidationError(f"view {view} has no generated image")
+        if rec.status == ViewStatus.GENERATED or rec.registration is None:
+            self._register(doc, rec)
+        rec.status = ViewStatus.ACCEPTED
+        rec.note = note or rec.note
+        self._maybe_advance_views(doc)
+        return f"view {view} accepted" + (f" ({note})" if note else "")
+
+    def _reject_view(self, doc: RunDoc, view: str | None, note: str | None) -> str:
+        if not view:
+            raise ValidationError("reject_view requires a view name")
+        rec = doc.view(view)
+        if rec is None:
+            raise ValidationError(f"unknown view: {view}")
+        rec.status = ViewStatus.REJECTED
+        rec.note = note or "rejected by operator"
+        self._maybe_advance_views(doc)
+        return f"view {view} rejected" + (f" ({note})" if note else "")
+
+    def _maybe_advance_views(self, doc: RunDoc) -> None:
+        if doc.state != RunState.VIEWS:
+            return
+        unresolved = any(v.status in {ViewStatus.PENDING, ViewStatus.STALE,
+                                      ViewStatus.GENERATING, ViewStatus.GENERATED,
+                                      ViewStatus.NEEDS_REVIEW, ViewStatus.FAILED}
+                         for v in doc.views)
+        if unresolved:
+            return
+        if any(v.status == ViewStatus.ACCEPTED for v in doc.views):
+            doc.state = RunState.PBR
+
+    # ---- web jobs --------------------------------------------------------- #
+    def _web_jobs(self, doc: RunDoc) -> str:
+        if doc.settings.provider != ImageProviderName.WEB_MANUAL:
+            raise StateError("web_jobs only applies to the web_manual provider")
+        # ensure the next unit's job folder exists (idempotent)
+        if doc.state == RunState.STYLE_DRAFT:
+            msg = self._style_unit(doc)
+        elif doc.state == RunState.VIEWS:
+            msg = self._views_unit(doc)
+        elif doc.state == RunState.NEEDS_STYLE_REVIEW:
+            msg = "style review pending"
+        else:
+            msg = f"no manual jobs needed in state {doc.state.value!r}"
+        jobs = webjobs.jobs_status(self.store, doc)
+        pending = sum(1 for j in jobs if not j.get("has_result"))
+        return f"{msg} — {len(jobs)} job folder(s), {pending} awaiting results"
+
+    def _import_web(self, doc: RunDoc) -> str:
+        result = webjobs.import_web_results(self.store, doc)
+        # style sheet import has no view record — pick it up here
+        if not doc.style_sheet:
+            for p in sorted(self.dir.glob("generated_views/style*/**/image.*")):
+                doc.style_sheet = rel_to(self.dir, p)
+                break
+        msg = result["message"]
+        if result["imported"]:
+            msg += ": " + ", ".join(result["imported"])
+        self.store.log(doc, msg)
+        return msg
+
+    # ---- settings / art direction ---------------------------------------- #
+    def put_art_direction(self, text: str) -> dict[str, Any]:
+        doc = self.store.load()
+        (self.dir / doc.art_direction_path).write_text(text, encoding="utf-8")
+        stale: list[str] = []
+        has_outputs = doc.style_sheet or any(v.generated for v in doc.views)
+        if has_outputs:
+            stale = self.store.mark_stale(doc, ["style_draft"])
+        self._finalize(doc)
+        return {"stale_nodes": stale, "next_action": doc.next_action}
+
+    def update_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        doc = self.store.load()
+        changed: list[str] = []
+        stale: list[str] = []
+        if "provider" in payload and payload["provider"] is not None:
+            new = _image_provider_enum(payload["provider"])
+            if new != doc.settings.provider:
+                doc.settings.provider = new
+                changed.append("provider")
+                if doc.style_sheet or any(v.generated for v in doc.views):
+                    stale = self.store.mark_stale(doc, ["style_draft"])
+        if "pbr_provider" in payload and payload["pbr_provider"] is not None:
+            new_pbr = PBRProviderName(payload["pbr_provider"])
+            if new_pbr != doc.settings.pbr_provider:
+                doc.settings.pbr_provider = new_pbr
+                changed.append("pbr_provider")
+        if payload.get("seed") is not None:
+            doc.settings.seed = int(payload["seed"])
+            changed.append("seed")
+        if payload.get("bake"):
+            from ..core.schemas import BakeSettings
+
+            current = doc.settings.bake.model_dump(mode="json")
+            merged = {**current, **payload["bake"]}
+            doc.settings.bake = BakeSettings.model_validate(merged)
+            changed.append("bake")
+            if doc.latest_bake is not None:
+                stale = sorted(set(stale) | set(
+                    self.store.mark_stale(doc, ["surface_bake"])))
+        self._finalize(doc)
+        return {"changed": changed, "stale_nodes": stale,
+                "settings": doc.settings.model_dump(mode="json"),
+                "next_action": doc.next_action}
+
+    # ---- retry ------------------------------------------------------------ #
+    def _retry(self, doc: RunDoc, *, view: str | None = None, note: str | None = None) -> str:
+        if view:
+            rec = doc.view(view)
+            if rec is None:
+                raise ValidationError(f"unknown view: {view}")
+            if rec.locked:
+                raise StateError(f"view {view} is locked — unlock before retrying")
+            rec.generated = None
+            rec.registration = None
+            rec.pbr = None
+            rec.status = ViewStatus.PENDING
+            rec.error = None
+            rec.note = note or "retry requested"
+            rec.updated_at = _now()
+            self.store.mark_stale(doc, ["surface_bake"])
+            if doc.state in {RunState.PBR, RunState.BAKE, RunState.COVERAGE,
+                             RunState.PACKAGE, RunState.SHARE, RunState.DONE}:
+                doc.state = RunState.VIEWS
+            self.store.log(doc, f"retry queued for view {view}"
+                                + (f": {note}" if note else ""))
+            return f"view {view} invalidated (its PBR and the bake are stale) — run next"
+
+        # global retry: failed views first
+        failed = [v for v in doc.views if v.status == ViewStatus.FAILED]
+        for rec in failed:
+            if not rec.locked:
+                rec.generated = None
+                rec.registration = None
+                rec.pbr = None
+                rec.status = ViewStatus.PENDING
+                rec.error = None
+        if failed:
+            if doc.state in {RunState.PBR, RunState.BAKE, RunState.COVERAGE,
+                             RunState.PACKAGE, RunState.SHARE, RunState.DONE}:
+                doc.state = RunState.VIEWS
+            self.store.log(doc, f"retry: reset {len(failed)} failed view(s)")
+            return f"reset {len(failed)} failed view(s) — run next"
+
+        if doc.stale_nodes:
+            earliest = min(doc.stale_nodes, key=NODE_IDS.index)
+            state_for = {
+                "style_draft": RunState.STYLE_DRAFT,
+                "sequential_views": RunState.VIEWS,
+                "registration": RunState.VIEWS,
+                "pbr": RunState.PBR,
+                "surface_bake": RunState.BAKE,
+                "coverage_repair": RunState.COVERAGE,
+                "package": RunState.PACKAGE,
+                "share": RunState.SHARE,
+            }
+            target = state_for.get(earliest, RunState.STYLE_DRAFT)
+            if earliest == "style_draft" and (doc.style_sheet or any(v.generated for v in doc.views)):
+                # force fresh style work: clear outputs that depend on art direction
+                node = doc.node("style_draft")
+                if node:
+                    node.params["nonce"] = int(_now().replace("-", "").replace(":", "").replace("T", "")[:14])
+                doc.style_sheet = None
+            doc.stale_nodes = []
+            doc.state = target
+            self.store.log(doc, f"retry: re-running from {earliest} ({target.value})")
+            return f"re-running from {earliest} — run next"
+
+        if doc.state == RunState.FAILED:
+            doc.state = self._resume_state(doc)
+            self.store.log(doc, f"retry: resuming at {doc.state.value}")
+            return f"resuming at {doc.state.value} — run next"
+
+        raise StateError("nothing to retry")
+
+    @staticmethod
+    def _resume_state(doc: RunDoc) -> RunState:
+        if any(v.status == ViewStatus.ACCEPTED and not v.pbr for v in doc.views):
+            return RunState.PBR
+        drafts = _draft_names(doc)
+        if drafts and all(
+            doc.view(n) is not None
+            and doc.view(n).status in {ViewStatus.ACCEPTED, ViewStatus.REJECTED}
+            for n in drafts
+        ):
+            return RunState.VIEWS if doc.style_approved else RunState.NEEDS_STYLE_REVIEW
+        geo = doc.node("geometry_prep")
+        if geo and geo.status.value == "done":
+            return RunState.STYLE_DRAFT
+        return RunState.PREPARE
+
+    # ---- image generation core (idempotency) ------------------------------ #
+    def _generate_image(self, doc: RunDoc, *, kind: str, view_name: str, prompt: str,
+                        refs: list[Path], meta: dict[str, Any],
+                        view: ViewRecord | None = None) -> dict[str, Any]:
+        """Run (or reuse) one image job.  Content-hash keyed: no duplicates."""
+        run_root = self.dir
+        version = (view.version + 1) if view is not None else \
+            int((doc.node("style_draft").params.get("sheet_version", 0)) + 1
+                if kind == "style_sheet" else 1)
+        nonce = 0
+        if kind == "style_sheet" and doc.node("style_draft"):
+            nonce = int(doc.node("style_draft").params.get("nonce", 0))
+
+        ref_hashes = []
+        for r in refs:
+            try:
+                ref_hashes.append(file_hash(r))
+            except OSError:
+                ref_hashes.append(str(r))
+        chain = _PROVIDER_CHAIN.get(doc.settings.provider.value, [doc.settings.provider.value])
+
+        key = content_hash({
+            "kind": kind, "view": view_name, "prompt": prompt, "refs": ref_hashes,
+            "seed": doc.settings.seed, "aspect": doc.settings.gen_aspect,
+            "image_size": doc.settings.gen_image_size, "version": version,
+            "nonce": nonce, "chain": chain,
+        })
+        job_path = run_root / "jobs" / f"{key}.json"
+        if job_path.exists():
+            try:
+                rec = json.loads(job_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                rec = None
+            if rec and rec.get("status") == "done" and rec.get("outputs"):
+                return {"status": "done", "path": rec["outputs"][0],
+                        "version": rec.get("version", version),
+                        "provider": rec.get("provider", ""),
+                        "cost": rec.get("cost_usd", 0.0), "key": key,
+                        "message": f"cached job reused ({key[:8]})"}
+            if rec and rec.get("status") == "pending":
+                # manual web job — check whether the operator imported it
+                imported = self._try_finish_pending(doc, rec, view, kind, version)
+                if imported:
+                    return imported
+                return {"status": "pending", "job_dir": rec.get("outputs", [""])[0],
+                        "key": key,
+                        "message": (f"waiting for manual web job "
+                                    f"{rec.get('outputs', [''])[0]} — save result.png "
+                                    "then run import-web (no paid calls)")}
+
+        last_error = ""
+        # one key everywhere: controller job record, job folder and importer
+        # must agree, otherwise imports never close the pending record
+        meta = {**meta, "key": key, "version": version,
+                "kind": kind, "view": view_name}
+        for attempt, provider_name in enumerate(chain):
+            try:
+                provider = (self._image_override if (self._image_override is not None
+                                                     and provider_name == chain[0])
+                            else get_image_provider(provider_name))
+                if not provider.available():
+                    raise ProviderError(f"{provider_name}: not available", provider=provider_name)
+                paid = bool(getattr(provider, "paid", False))
+                cost = cost_per_image() if paid else 0.0
+                budgets.check(doc, paid=paid, cost=cost)
+                req = ImageRequest(
+                    prompt=prompt, refs=refs, seed=doc.settings.seed,
+                    aspect=doc.settings.gen_aspect, image_size=doc.settings.gen_image_size,
+                    kind=kind, view=view_name, meta=meta,
+                )
+                result = provider.generate(req)
+            except ProviderError as exc:
+                last_error = exc.message
+                fallback = chain[attempt + 1] if attempt + 1 < len(chain) else ""
+                self.store.add_error(doc, stage=f"image:{kind}:{view_name or 'style'}",
+                                     message=exc.message, provider=provider_name,
+                                     fallback=fallback)
+                if fallback:
+                    continue
+                return {"status": "failed", "message": last_error, "key": key}
+            except BudgetExceeded as exc:  # type: ignore[name-defined]
+                return {"status": "failed", "message": str(exc), "key": key}
+            return self._store_image_job(doc, result, key, kind, view_name, version,
+                                         provider_name, job_path, attempt, chain)
+
+        return {"status": "failed", "message": last_error, "key": key}
+
+    def _store_image_job(self, doc: RunDoc, result: ImageResult, key: str, kind: str,
+                         view_name: str, version: int, provider_name: str,
+                         job_path: Path, attempt: int, chain: list[str]) -> dict[str, Any]:
+        run_root = self.dir
+        if result.pending:
+            rec = {
+                "key": key, "kind": kind, "provider": provider_name, "status": "pending",
+                "outputs": [result.job_dir or ""], "provenance": result.provenance,
+                "cost_usd": 0.0, "paid": False, "at": _now(),
+                "version": version, "view": view_name,
+            }
+            job_path.parent.mkdir(parents=True, exist_ok=True)
+            job_path.write_text(json.dumps(rec, indent=2, default=str), encoding="utf-8")
+            return {"status": "pending", "job_dir": rec["outputs"][0], "key": key,
+                    "message": (f"manual web job created: {rec['outputs'][0]} — "
+                                "no paid API call was made")}
+
+        out_dir = run_root / "generated_views" / (view_name or "style") / f"v{version}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(
+            result.mime, ".png")
+        img_path = out_dir / f"image{ext}"
+        img_path.write_bytes(result.data)
+        rel = rel_to(run_root, img_path)
+        prov = dict(result.provenance)
+        if attempt > 0:
+            prov["fallback_from"] = chain[:attempt + 1]
+        (out_dir / "provenance.json").write_text(
+            json.dumps(prov, indent=2, default=str), encoding="utf-8")
+
+        rec = {
+            "key": key, "kind": kind, "provider": prov.get("provider", provider_name),
+            "model": prov.get("model"), "status": "done", "outputs": [rel],
+            "provenance": prov, "cost_usd": result.cost_usd, "paid": result.paid,
+            "at": _now(), "version": version, "view": view_name,
+        }
+        job_path.parent.mkdir(parents=True, exist_ok=True)
+        job_path.write_text(json.dumps(rec, indent=2, default=str), encoding="utf-8")
+        if result.paid:
+            budgets.record(doc, paid=True, cost=result.cost_usd)
+        return {"status": "done", "path": rel, "version": version,
+                "provider": rec["provider"], "cost": result.cost_usd, "key": key,
+                "message": f"image generated via {rec['provider']}"}
+
+    def _try_finish_pending(self, doc: RunDoc, rec: dict[str, Any], view: ViewRecord | None,
+                            kind: str, version: int) -> dict[str, Any] | None:
+        """After an import, a pending job may now have its image."""
+        job_dir = rec.get("outputs", [""])[0]
+        if not job_dir:
+            return None
+        # the importer rewrites the job record to done — re-read it
+        key = rec.get("key", "")
+        job_path = self.dir / "jobs" / f"{key}.json"
+        if job_path.exists():
+            fresh = json.loads(job_path.read_text(encoding="utf-8"))
+            if fresh.get("status") == "done" and fresh.get("outputs"):
+                return {"status": "done", "path": fresh["outputs"][0],
+                        "version": fresh.get("version", version),
+                        "provider": fresh.get("provider", "web_manual"),
+                        "cost": 0.0, "key": key,
+                        "message": "imported web job image reused"}
+        return None
+
+    def _has_pending_job(self, doc: RunDoc, view_name: str) -> bool:
+        for p in (self.dir / "jobs").glob("*.json") if (self.dir / "jobs").exists() else []:
+            try:
+                rec = json.loads(p.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                continue
+            if rec.get("view") == view_name and rec.get("status") == "pending":
+                return True
+        return False
+
+    # ---- misc helpers ------------------------------------------------------ #
+    def _material_names(self) -> list[str]:
+        p = self.dir / "geometry" / "materials.json"
+        if p.exists():
+            return [m["name"] for m in json.loads(p.read_text(encoding="utf-8"))["materials"]]
+        return ["default"]
+
+    def _material_palette(self) -> dict[str, list[int]]:
+        p = self.dir / "geometry" / "materials.json"
+        if p.exists():
+            return {m["name"]: m["color"]
+                    for m in json.loads(p.read_text(encoding="utf-8"))["materials"]}
+        return {}
+
+    def _small_mask(self, view_name: str) -> np.ndarray:
+        if view_name in self._mask_cache:
+            return self._mask_cache[view_name]
+        path = self.dir / "view_packets" / view_name / "mask.png"
+        if not path.exists():
+            m = np.zeros((64, 64), bool)
+        else:
+            img = Image.open(path).convert("L").resize((64, 64), Image.Resampling.NEAREST)
+            m = np.asarray(img) > 127
+        self._mask_cache[view_name] = m
+        return m
+
+    @staticmethod
+    def _iou(a: np.ndarray, b: np.ndarray) -> float:
+        inter = np.logical_and(a, b).sum()
+        union = np.logical_or(a, b).sum()
+        return float(inter) / float(union) if union else 0.0
+
+
+def _draft_names(doc: RunDoc) -> list[str]:
+    node = doc.node("style_draft")
+    if node:
+        return list(node.params.get("draft_views") or [])
+    return []

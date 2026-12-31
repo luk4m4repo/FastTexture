@@ -1,0 +1,73 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fasttexture"
+version = "0.1.0"
+description = "Local-first, cloud-assisted multi-view PBR texturing for 3D assets"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+authors = [{name = "FastTexture contributors"}]
+keywords = ["texturing", "pbr", "3d", "blender", "nano-banana", "projection"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Web Environment",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Multimedia :: Graphics :: 3D Modeling",
+]
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn[standard]>=0.30,<1",
+  "pydantic>=2.8,<3",
+  "httpx>=0.27,<1",
+  "numpy>=1.26,<3",
+  "pillow>=13.0.0,<14",
+  "scipy>=1.12,<2",
+  "python-multipart>=0.0.9,<1",
+  "trimesh>=4.0,<5",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8,<10",
+  "pytest-asyncio>=0.23,<2",
+  "ruff>=0.6,<1",
+  "pip-audit>=2.7,<3",
+  "build>=1.2,<2",
+]
+
+[project.urls]
+Homepage = "https://github.com/luk4m4repo/FastTexture"
+Documentation = "https://github.com/luk4m4repo/FastTexture/tree/main/docs"
+Source = "https://github.com/luk4m4repo/FastTexture"
+
+[project.scripts]
+fasttexture = "fasttexture.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+  "slow: slower end-to-end tests",
+  "network: tests requiring external services (never run by default)",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501", "B008"]

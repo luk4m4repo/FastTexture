@@ -1,0 +1,125 @@
+// Shared data shapes for the FastTexture backend contract.
+// All fields are treated as optional/loose: the backend may vary slightly.
+
+export type NodeStatus =
+  | 'pending'
+  | 'running'
+  | 'needs_review'
+  | 'failed'
+  | 'stale'
+  | 'locked'
+  | 'done'
+  | string;
+
+export interface SocketRef {
+  name: string;
+  type: string;
+}
+
+export interface NodeArtifact {
+  label: string;
+  path: string;
+}
+
+export interface RunNode {
+  id: string;
+  label?: string;
+  type?: string;
+  status?: NodeStatus;
+  inputs?: Array<string | SocketRef>;
+  outputs?: Array<string | SocketRef>;
+  params?: Record<string, unknown>;
+  artifacts?: unknown;
+  error?: string;
+  provider?: string;
+  cost?: number | string;
+  [key: string]: unknown;
+}
+
+export interface RunView {
+  id: string;
+  name?: string;
+  status?: string;
+  clay_path?: string;
+  generated_path?: string;
+  prompt?: string;
+  registration?: unknown;
+  confidence?: number | string;
+  locked?: boolean;
+  note?: string;
+  /** Optional job-specific reference list (manual web jobs). */
+  references?: string[];
+  /** View id to pass to import_web; empty for style-sheet jobs. */
+  import_id?: string;
+  [key: string]: unknown;
+}
+
+export interface BakeVersion {
+  id?: string;
+  name?: string;
+  version?: string;
+  label?: string;
+  glb_path?: string;
+  glb?: string;
+  path?: string;
+  created_at?: string;
+  [key: string]: unknown;
+}
+
+export interface LogEntryLike {
+  ts?: string;
+  time?: string;
+  timestamp?: string;
+  level?: string;
+  msg?: string;
+  message?: string;
+  node?: string;
+  [key: string]: unknown;
+}
+
+export interface Run {
+  id: string;
+  name?: string;
+  status?: string;
+  provider?: string;
+  art_direction?: string;
+  references?: string[];
+  nodes?: RunNode[];
+  views?: RunView[];
+  bake_versions?: BakeVersion[];
+  latest_preview_glb?: string;
+  atlas?: Record<string, string>;
+  coverage?: unknown;
+  logs?: unknown[];
+  web_jobs?: unknown[];
+  next_action?: string;
+  created_at?: string;
+  updated_at?: string;
+  seed?: number | string;
+  budget?: number;
+  mesh_path?: string;
+  manifest?: unknown;
+  [key: string]: unknown;
+}
+
+export type ProvidersStatus = Record<string, unknown>;
+
+export interface HealthInfo {
+  [key: string]: unknown;
+}
+
+export interface Toast {
+  id: number;
+  kind: 'success' | 'error' | 'info';
+  message: string;
+}
+
+export interface UploadDescriptor {
+  path?: string;
+  relative_path?: string;
+  file_path?: string;
+  filename?: string;
+  name?: string;
+  url?: string;
+  [key: string]: unknown;
+}

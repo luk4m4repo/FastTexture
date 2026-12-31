@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: uv sync --extra dev
+      - name: Repository hygiene
+        run: uv run python scripts/check_repo.py
+      - name: Ruff
+        run: uv run ruff check src tests
+      - name: Tests
+        run: uv run pytest
+      - name: Dependency audit
+        # Pillow 13.0.0 is the newest available release. CVE-2026-137940 has no
+        # fixed release as of 2026-12-30; re-check on every dependency update.
+        run: uv run pip-audit --ignore-vuln CVE-2026-137940
+      - name: Build package
+        run: uv run python -m build
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Install and build
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: Dependency audit
+        working-directory: ui
+        run: npm audit --audit-level=high

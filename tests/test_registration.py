@@ -1,0 +1,82 @@
+"""Registration: shifted/deformed generated views are rejected before PBR."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from fasttexture.pipeline.registration import register_view
+
+
+def _make_pair(tmp_path: Path, *, shift: int = 0, stretch: float = 1.0,
+               size: int = 128) -> tuple[Path, Path]:
+    """Clay mask + matching synthetic generated image (optionally perturbed)."""
+    yy, xx = np.mgrid[0:size, 0:size]
+    cx = cy = size // 2
+    r = size * 0.32
+    clay = ((xx - cx) ** 2 + (yy - cy) ** 2) <= r * r
+
+    # generated: same disc, shifted and/or stretched, on the clay background
+    gx = (xx - shift - cx) / stretch + cx
+    gy = (yy - cy) / stretch + cy
+    gen_obj = ((gx - cx) ** 2 + (gy - cy) ** 2) <= r * r
+    gen = np.full((size, size, 3), 24, np.uint8)
+    gen[gen_obj] = (210, 120, 60)
+
+    clay_path = tmp_path / "mask.png"
+    Image.fromarray((clay.astype(np.uint8)) * 255).save(clay_path)
+    gen_path = tmp_path / "gen.png"
+    Image.fromarray(gen).save(gen_path)
+    return gen_path, clay_path
+
+
+def test_identical_view_is_accepted(tmp_path: Path):
+    gen, mask = _make_pair(tmp_path)
+    reg = register_view(gen, mask, view_name="front")
+    assert reg.decision == "accept"
+    assert reg.iou > 0.95
+    assert reg.aspect_ok
+
+
+def test_small_shift_is_corrected_and_accepted(tmp_path: Path):
+    # 4 px on a 128 px frame with an 82 px disc ≈ within the 12% tolerance
+    gen, mask = _make_pair(tmp_path, shift=4)
+    reg = register_view(gen, mask, view_name="front")
+    assert reg.decision == "accept", reg.reason
+    assert reg.iou > 0.9
+
+
+def test_large_shift_is_rejected(tmp_path: Path):
+    # 40 px ≈ 36% of the silhouette — far beyond registration tolerance
+    gen, mask = _make_pair(tmp_path, shift=40)
+    reg = register_view(gen, mask, view_name="front")
+    assert reg.decision == "reject"
+    assert "mismatch" in reg.reason or "IoU" in reg.reason
+    assert reg.iou < 0.75
+
+
+def test_deformed_geometry_is_rejected(tmp_path: Path):
+    gen, mask = _make_pair(tmp_path, stretch=1.45)   # 45% wider object
+    reg = register_view(gen, mask, view_name="front")
+    assert reg.decision == "reject"
+    assert reg.iou < 0.75
+
+
+def test_empty_silhouette_is_rejected(tmp_path: Path):
+    gen, mask = _make_pair(tmp_path)
+    blank = np.full((128, 128, 3), 24, np.uint8)
+    blank_path = tmp_path / "blank.png"
+    Image.fromarray(blank).save(blank_path)
+    reg = register_view(blank_path, mask, view_name="front")
+    assert reg.decision == "reject"
+    assert "silhouette" in reg.reason
+
+
+def test_overlay_written(tmp_path: Path):
+    gen, mask = _make_pair(tmp_path, shift=40)
+    overlay = tmp_path / "overlay.png"
+    register_view(gen, mask, overlay_path=overlay, view_name="front")
+    assert overlay.exists()
+    img = np.asarray(Image.open(overlay))
+    assert img.shape == (128, 128, 3)

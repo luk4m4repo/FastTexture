@@ -1,0 +1,350 @@
+import { useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+
+export type ViewerMode = 'textured' | 'clay' | 'wireframe';
+
+interface Props {
+  /** Relative or absolute GLB URL. Empty shows the empty state. */
+  url?: string | null;
+  /** Run id used to resolve workspace-relative GLBs through the artifact API. */
+  runId?: string;
+  mode?: ViewerMode;
+  /** 0..2 environment brightness. */
+  envIntensity?: number;
+  /** degrees, rotates the IBL environment */
+  envRotation?: number;
+  /** increment to reset the camera to its framed position */
+  resetKey?: number;
+  className?: string;
+  emptyTitle?: string;
+  emptyHint?: string;
+  label?: string;
+}
+
+const CLAY = new THREE.MeshStandardMaterial({
+  color: 0xc3c9d4,
+  roughness: 0.92,
+  metalness: 0.0,
+});
+const WIRE = new THREE.MeshBasicMaterial({
+  color: 0x8fb6ff,
+  wireframe: true,
+});
+
+interface Framing {
+  position: THREE.Vector3;
+  target: THREE.Vector3;
+}
+
+/**
+ * Real GLB PBR viewer: orbit controls, IBL environment, clay / wireframe /
+ * textured material modes, env intensity + rotation, camera reset.
+ * Missing or broken GLBs degrade to a friendly empty/error state.
+ */
+export default function ModelViewer({
+  url,
+  mode = 'textured',
+  envIntensity = 1,
+  envRotation = 0,
+  resetKey = 0,
+  className = '',
+  emptyTitle = 'No 3D preview yet',
+  emptyHint = 'A GLB appears here once the pipeline produces one.',
+  label,
+}: Props) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const stateRef = useRef<{
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    renderer: THREE.WebGLRenderer;
+    controls: OrbitControls;
+    model: THREE.Object3D | null;
+    framing: Framing | null;
+    raf: number;
+    pmrem: THREE.PMREMGenerator | null;
+  } | null>(null);
+
+  const [status, setStatus] = useState<'empty' | 'loading' | 'ready' | 'error'>(
+    url ? 'loading' : 'empty',
+  );
+
+  /* ---- scene bootstrap ------------------------------------------ */
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b0d13);
+
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 500);
+    camera.position.set(2.2, 1.6, 2.6);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    container.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.minDistance = 0.2;
+    controls.maxDistance = 80;
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.35));
+    const key = new THREE.DirectionalLight(0xffffff, 1.25);
+    key.position.set(5, 9, 6);
+    scene.add(key);
+    const fill = new THREE.DirectionalLight(0xbcd2ff, 0.45);
+    fill.position.set(-6, 3, -5);
+    scene.add(fill);
+
+    const grid = new THREE.GridHelper(20, 40, 0x2c3550, 0x1a2131);
+    const gmat = grid.material as THREE.Material;
+    gmat.transparent = true;
+    gmat.opacity = 0.45;
+    scene.add(grid);
+
+    // Image-based lighting from a generated room environment (no CDN/HDR).
+    let pmrem: THREE.PMREMGenerator | null = null;
+    try {
+      pmrem = new THREE.PMREMGenerator(renderer);
+      const room = new RoomEnvironment();
+      const envTex = pmrem.fromScene(room, 0.04).texture;
+      scene.environment = envTex;
+      room.traverse((child) => {
+        const mesh = child as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+      });
+    } catch {
+      pmrem = null;
+    }
+
+    const resize = () => {
+      const w = container.clientWidth || 1;
+      const h = container.clientHeight || 1;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    };
+    resize();
+    const ro = new ResizeObserver(resize);
+    ro.observe(container);
+
+    let raf = 0;
+    const tick = () => {
+      controls.update();
+      renderer.render(scene, camera);
+      raf = requestAnimationFrame(tick);
+    };
+    tick();
+
+    stateRef.current = {
+      scene,
+      camera,
+      renderer,
+      controls,
+      model: null,
+      framing: null,
+      raf,
+      pmrem,
+    };
+
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      controls.dispose();
+      const st = stateRef.current;
+      if (st?.model) disposeObject(st.model);
+      st?.pmrem?.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+      stateRef.current = null;
+    };
+  }, []);
+
+  /* ---- load GLB -------------------------------------------------- */
+  useEffect(() => {
+    const st = stateRef.current;
+    if (!st) return;
+
+    // clear previous model
+    if (st.model) {
+      st.scene.remove(st.model);
+      disposeObject(st.model);
+      st.model = null;
+    }
+
+    if (!url) {
+      setStatus('empty');
+      return;
+    }
+
+    setStatus('loading');
+    let cancelled = false;
+    const loader = new GLTFLoader();
+
+    loader.load(
+      url,
+      (gltf) => {
+        if (cancelled) {
+          disposeObject(gltf.scene);
+          return;
+        }
+        const root = gltf.scene;
+
+        const box = new THREE.Box3().setFromObject(root);
+        const size = box.getSize(new THREE.Vector3());
+        const center = box.getCenter(new THREE.Vector3());
+        const maxDim = Math.max(size.x, size.y, size.z) || 1;
+
+        // Ground the grid under the model.
+        st.scene.children.forEach((child) => {
+          if ((child as unknown as { isGridHelper?: boolean }).isGridHelper) {
+            child.position.y = box.min.y;
+          }
+        });
+
+        root.traverse((child) => {
+          const mesh = child as THREE.Mesh;
+          if (mesh.isMesh && mesh.material) {
+            mesh.userData.__ftOriginal = mesh.material;
+            mesh.castShadow = false;
+            mesh.receiveShadow = false;
+          }
+        });
+
+        st.scene.add(root);
+        st.model = root;
+
+        const dist = (maxDim / (2 * Math.tan((cameraFov(st.camera) * Math.PI) / 360))) * 1.45;
+        const dir = new THREE.Vector3(1, 0.55, 1).normalize();
+        st.framing = {
+          position: center.clone().addScaledVector(dir, dist),
+          target: center.clone(),
+        };
+        st.camera.position.copy(st.framing.position);
+        st.camera.near = Math.max(dist / 500, 0.01);
+        st.camera.far = dist * 40;
+        st.camera.updateProjectionMatrix();
+        st.controls.target.copy(st.framing.target);
+        st.controls.minDistance = maxDim * 0.15;
+        st.controls.maxDistance = maxDim * 12;
+        st.controls.update();
+
+        setStatus('ready');
+      },
+      undefined,
+      (err) => {
+        if (!cancelled) {
+          console.error('GLB load failed:', url, err);
+          setStatus('error');
+        }
+      },
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [url]);
+
+  /* ---- material mode -------------------------------------------- */
+  useEffect(() => {
+    const st = stateRef.current;
+    if (!st?.model) return;
+    st.model.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const original = mesh.userData.__ftOriginal as
+        | THREE.Material | THREE.Material[]
+        | undefined;
+      if (mode === 'textured' && original) mesh.material = original;
+      else if (mode === 'clay') mesh.material = CLAY;
+      else if (mode === 'wireframe') mesh.material = WIRE;
+    });
+  }, [mode, status]);
+
+  /* ---- environment intensity / rotation -------------------------- */
+  useEffect(() => {
+    const st = stateRef.current;
+    if (!st) return;
+    const scene = st.scene as THREE.Scene & {
+      environmentIntensity?: number;
+      environmentRotation?: THREE.Euler;
+    };
+    if ('environmentIntensity' in scene) scene.environmentIntensity = envIntensity;
+    st.scene.traverse((child) => {
+      const light = child as THREE.DirectionalLight;
+      if (!light.isDirectionalLight) return;
+      if (light.userData.__ftBase == null) light.userData.__ftBase = light.intensity;
+      light.intensity = (light.userData.__ftBase as number) * (0.4 + 0.6 * envIntensity);
+    });
+  }, [envIntensity]);
+
+  useEffect(() => {
+    const st = stateRef.current;
+    if (!st) return;
+    const scene = st.scene as THREE.Scene & { environmentRotation?: THREE.Euler };
+    if (scene.environmentRotation) {
+      scene.environmentRotation.set(0, (envRotation * Math.PI) / 180, 0);
+    }
+  }, [envRotation]);
+
+  /* ---- camera reset --------------------------------------------- */
+  useEffect(() => {
+    if (resetKey === 0) return;
+    const st = stateRef.current;
+    if (!st?.framing) return;
+    st.camera.position.copy(st.framing.position);
+    st.controls.target.copy(st.framing.target);
+    st.controls.update();
+  }, [resetKey]);
+
+  return (
+    <div className={`model-viewer ${className}`}>
+      <div className="mv-canvas" ref={containerRef} role="img" aria-label={label ?? '3D model viewer'} />
+
+      {status === 'empty' && (
+        <div className="mv-overlay">
+          <div className="mv-overlay-icon" aria-hidden="true">⬡</div>
+          <p className="mv-overlay-title">{emptyTitle}</p>
+          <p className="mv-overlay-hint">{emptyHint}</p>
+        </div>
+      )}
+      {status === 'loading' && (
+        <div className="mv-overlay subtle">
+          <span className="spinner" aria-hidden="true" />
+          <p className="mv-overlay-hint">Loading model…</p>
+        </div>
+      )}
+      {status === 'error' && (
+        <div className="mv-overlay">
+          <div className="mv-overlay-icon warn" aria-hidden="true">⚠</div>
+          <p className="mv-overlay-title">Could not load GLB</p>
+          <p className="mv-overlay-hint" title={url ?? ''}>{url}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function cameraFov(camera: THREE.PerspectiveCamera): number {
+  return camera.fov || 45;
+}
+
+function disposeObject(root: THREE.Object3D): void {
+  root.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (mesh.geometry) mesh.geometry.dispose();
+    const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+    const skip = (m: THREE.Material) => m === CLAY || m === WIRE;
+    if (Array.isArray(mat)) mat.forEach((m) => !skip(m) && m.dispose());
+    else if (mat && !skip(mat)) mat.dispose();
+  });
+}

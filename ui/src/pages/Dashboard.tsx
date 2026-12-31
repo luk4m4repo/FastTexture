@@ -1,0 +1,429 @@
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
+import ActionButton from '../components/ActionButton';
+import ArtifactImage from '../components/ArtifactImage';
+import EmptyState from '../components/EmptyState';
+import FileDrop from '../components/FileDrop';
+import StatusBadge from '../components/StatusBadge';
+import { api } from '../api';
+import { useStore, shouldAutoRefresh } from '../store';
+import type { Run } from '../types';
+import {
+  canonicalStatus,
+  clip,
+  fmtCost,
+  fmtTime,
+  isLiveStatus,
+  totalCost,
+} from '../util';
+
+const PROVIDER_OPTIONS = ['opencode', 'gemini', 'web', 'demo'] as const;
+
+function runThumb(run: Run): string | undefined {
+  const direct =
+    (typeof run.thumbnail === 'string' && run.thumbnail) ||
+    (typeof run.preview_image === 'string' && run.preview_image) ||
+    (typeof run.cover_image === 'string' && run.cover_image);
+  if (direct) return direct;
+  for (const view of run.views ?? []) {
+    const p = view.generated_path ?? view.clay_path;
+    if (typeof p === 'string' && p) return p;
+  }
+  const atlas = run.atlas;
+  if (atlas && typeof atlas === 'object' && !Array.isArray(atlas)) {
+    const first = Object.values(atlas as Record<string, unknown>)[0];
+    if (typeof first === 'string') return first;
+  }
+  return undefined;
+}
+
+function RunCard({ run, onOpen }: { run: Run; onOpen: () => void }) {
+  const thumb = runThumb(run);
+  const cost = totalCost(run);
+  const live = isLiveStatus(run.status);
+  const next = typeof run.next_action === 'string' ? run.next_action : '';
+
+  return (
+    <article className={`run-card ${live ? 'is-live' : ''}`}>
+      <button type="button" className="run-card-hit" onClick={onOpen} aria-label={`Open run ${run.name ?? run.id}`} />
+      <div className="run-thumb">
+        {thumb ? (
+          <ArtifactImage runId={run.id} path={thumb} alt="" fallbackText="no preview" />
+        ) : (
+          <div className="run-thumb-ph" aria-hidden="true">◆</div>
+        )}
+        <div className="run-thumb-status">
+          <StatusBadge status={run.status} />
+        </div>
+      </div>
+
+      <div className="run-card-body">
+        <div className="run-card-title">
+          <h3>{run.name || 'Untitled run'}</h3>
+          <span className="run-provider" title={`Provider: ${run.provider ?? 'unknown'}`}>
+            {run.provider ?? '—'}
+          </span>
+        </div>
+
+        <dl className="run-card-facts">
+          <div>
+            <dt>Views</dt>
+            <dd>{(run.views ?? []).length}</dd>
+          </div>
+          <div>
+            <dt>Created</dt>
+            <dd>{fmtTime(run.created_at ?? run.updated_at)}</dd>
+          </div>
+          <div>
+            <dt>Budget</dt>
+            <dd title="Sum of per-node paid costs">{cost != null ? fmtCost(cost) : '—'}</dd>
+          </div>
+        </dl>
+
+        {next && (
+          <p className="run-next" title={next}>
+            <span className="run-next-label">next</span> {clip(next, 90)}
+          </p>
+        )}
+        {!next && run.status && canonicalStatus(run.status) === 'done' && (
+          <p className="run-next done">
+            <span className="run-next-label">done</span> run complete
+          </p>
+        )}
+      </div>
+
+      <div className="run-card-foot">
+        <span className={`run-live ${live ? 'on' : ''}`}>
+          {live ? 'refreshing…' : 'idle'}
+        </span>
+        <span className="run-open">Open workbench →</span>
+      </div>
+    </article>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* New Run dialog                                                      */
+/* ------------------------------------------------------------------ */
+
+interface NewRunProps {
+  open: boolean;
+  onClose: () => void;
+  providerFlags: Record<string, boolean>;
+}
+
+function NewRunDialog({ open, onClose, providerFlags }: NewRunProps) {
+  const navigate = useNavigate();
+  const pushToast = useStore((s) => s.pushToast);
+  const loadRuns = useStore((s) => s.loadRuns);
+
+  const [name, setName] = useState('');
+  const [meshFiles, setMeshFiles] = useState<File[]>([]);
+  const [refFiles, setRefFiles] = useState<File[]>([]);
+  const [direction, setDirection] = useState('');
+  const [provider, setProvider] = useState<string>('opencode');
+  const [autoApprove, setAutoApprove] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!open) return null;
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (meshFiles.length === 0) {
+      setError('A mesh file (.glb / .obj / .fbx) is required.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const uploaded = await api.upload([...meshFiles, ...refFiles]);
+      if (!uploaded.mesh) {
+        throw new Error('Upload succeeded but returned no file paths.');
+      }
+      const run = await api.createRun({
+        name: name.trim() || meshFiles[0].name.replace(/\.[^.]+$/, ''),
+        mesh_path: uploaded.mesh,
+        reference_paths: uploaded.refs,
+        provider,
+        art_direction: direction,
+        auto_approve: autoApprove,
+      });
+      pushToast('success', 'Run created.');
+      await loadRuns();
+      const id = run && typeof run.id === 'string' ? run.id : null;
+      onClose();
+      if (id) navigate(`/run/${id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-run-title"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="modal-head">
+          <h2 id="new-run-title">New texturing run</h2>
+          <button type="button" className="icon-btn" aria-label="Close dialog" onClick={onClose}>
+            ×
+          </button>
+        </div>
+
+        <form className="modal-body" onSubmit={submit}>
+          <div className="field">
+            <label className="field-label" htmlFor="nr-name">Run name</label>
+            <input
+              id="nr-name"
+              className="input"
+              value={name}
+              placeholder="e.g. Rusty robot — hero asset"
+              onChange={(e) => setName(e.target.value)}
+            />
+          </div>
+
+          <FileDrop
+            label="Mesh file"
+            hint=".glb, .obj or .fbx — required"
+            accept=".glb,.gltf,.obj,.fbx,.ply"
+            files={meshFiles}
+            onFiles={setMeshFiles}
+            disabled={busy}
+          />
+
+          <FileDrop
+            label="Reference images"
+            hint="Optional — the look you want to hit"
+            accept="image/*"
+            multiple
+            files={refFiles}
+            onFiles={setRefFiles}
+            disabled={busy}
+          />
+
+          <div className="field">
+            <label className="field-label" htmlFor="nr-direction">Art direction</label>
+            <textarea
+              id="nr-direction"
+              className="textarea"
+              rows={4}
+              value={direction}
+              placeholder="Weathered painted metal, chipped edges, matte finish, warm workshop light…"
+              onChange={(e) => setDirection(e.target.value)}
+            />
+            <span className="field-hint">Becomes the brief every stage reads from.</span>
+          </div>
+
+          <div className="field-row">
+            <div className="field">
+              <label className="field-label" htmlFor="nr-provider">Provider</label>
+              <select
+                id="nr-provider"
+                className="input"
+                value={provider}
+                onChange={(e) => setProvider(e.target.value)}
+              >
+                {PROVIDER_OPTIONS.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                    {providerFlags[p] === false ? '  (not configured)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={autoApprove}
+                onChange={(e) => setAutoApprove(e.target.checked)}
+              />
+              <span>Auto-approve review steps</span>
+            </label>
+          </div>
+
+          {error && (
+            <p className="form-error" role="alert">
+              {error}
+            </p>
+          )}
+
+          <div className="modal-foot">
+            <ActionButton variant="ghost" onClick={onClose} disabled={busy}>
+              Cancel
+            </ActionButton>
+            <ActionButton variant="primary" type="submit" busy={busy}>
+              Create run
+            </ActionButton>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Dashboard                                                           */
+/* ------------------------------------------------------------------ */
+
+export default function Dashboard() {
+  const runs = useStore((s) => s.runs);
+  const runsLoading = useStore((s) => s.runsLoading);
+  const runsError = useStore((s) => s.runsError);
+  const providerFlags = useStore((s) => s.providerFlags);
+  const loadRuns = useStore((s) => s.loadRuns);
+  const pushToast = useStore((s) => s.pushToast);
+  const navigate = useNavigate();
+
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [demoBusy, setDemoBusy] = useState(false);
+
+  useEffect(() => {
+    void loadRuns();
+  }, [loadRuns]);
+
+  // Auto-refresh the list while anything is moving.
+  useEffect(() => {
+    const live = runs.some((r) => shouldAutoRefresh(r));
+    if (!live) return;
+    const t = window.setInterval(() => void loadRuns(), 5000);
+    return () => window.clearInterval(t);
+  }, [runs, loadRuns]);
+
+  const sorted = useMemo(() => {
+    return [...runs].sort((a, b) => {
+      const ta = String(a.updated_at ?? a.created_at ?? '');
+      const tb = String(b.updated_at ?? b.created_at ?? '');
+      return tb.localeCompare(ta);
+    });
+  }, [runs]);
+
+  async function launchDemo() {
+    setDemoBusy(true);
+    try {
+      const run = await api.createRun({
+        demo: true,
+        name: 'Demo',
+        provider: 'demo',
+        auto_approve: true,
+      });
+      pushToast('success', 'Offline demo launched — no paid calls.');
+      await loadRuns();
+      const id = run && typeof run.id === 'string' ? run.id : null;
+      if (id) navigate(`/run/${id}`);
+    } catch (err) {
+      pushToast(
+        'error',
+        `Demo launch failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setDemoBusy(false);
+    }
+  }
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <h1>Runs</h1>
+          <p className="page-sub">
+            {runs.length} run{runs.length === 1 ? '' : 's'} · local workbench for the
+            cloud-assisted texturing pipeline
+          </p>
+        </div>
+        <div className="page-actions">
+          <ActionButton
+            variant="secondary"
+            icon="⟳"
+            onClick={() => void loadRuns()}
+            busy={runsLoading && runs.length === 0}
+          >
+            Refresh
+          </ActionButton>
+          <ActionButton variant="success" icon="▶" busy={demoBusy} onClick={launchDemo}>
+            Launch offline demo
+          </ActionButton>
+          <ActionButton variant="primary" icon="＋" onClick={() => setDialogOpen(true)}>
+            New run
+          </ActionButton>
+        </div>
+      </div>
+
+      <div className="demo-strip">
+        <span className="demo-strip-icon" aria-hidden="true">◈</span>
+        <div>
+          <strong>Try the pipeline with zero setup.</strong>{' '}
+          The offline demo runs the full 13-stage graph against bundled sample data —
+          no provider keys, no paid calls.
+        </div>
+        <ActionButton variant="success" busy={demoBusy} onClick={launchDemo}>
+          Launch offline demo
+        </ActionButton>
+      </div>
+
+      {runsError && (
+        <div className="banner error" role="alert">
+          <span>Could not load runs: {runsError}</span>
+          <ActionButton size="sm" onClick={() => void loadRuns()}>
+            Retry
+          </ActionButton>
+        </div>
+      )}
+
+      {runsLoading && runs.length === 0 && (
+        <div className="card-grid" aria-busy="true" aria-label="Loading runs">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="run-card skeleton">
+              <div className="sk sk-thumb" />
+              <div className="sk sk-line" />
+              <div className="sk sk-line short" />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {!runsLoading && !runsError && sorted.length === 0 && (
+        <EmptyState
+          icon="▤"
+          title="No runs yet"
+          hint="Upload a mesh to start a texturing run, or launch the offline demo to see the whole pipeline at work."
+          action={
+            <div className="empty-actions">
+              <ActionButton variant="success" busy={demoBusy} onClick={launchDemo}>
+                Launch offline demo
+              </ActionButton>
+              <ActionButton variant="primary" onClick={() => setDialogOpen(true)}>
+                New run
+              </ActionButton>
+            </div>
+          }
+        />
+      )}
+
+      {sorted.length > 0 && (
+        <div className="card-grid">
+          {sorted.map((run) => (
+            <RunCard
+              key={run.id}
+              run={run}
+              onOpen={() => navigate(`/run/${run.id}`)}
+            />
+          ))}
+        </div>
+      )}
+
+      <NewRunDialog
+        open={dialogOpen}
+        onClose={() => setDialogOpen(false)}
+        providerFlags={providerFlags}
+      />
+    </div>
+  );
+}

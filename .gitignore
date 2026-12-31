@@ -1,0 +1,59 @@
+# Local runtime and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*secret*
+*credentials*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Runtime workspaces and private assets
+.fasttexture/
+workspace/
+runs/
+uploads/
+web_jobs/
+share/
+
+# Houdini caches
+*.rat
+
+# Node / frontend
+node_modules/
+ui/node_modules/
+ui/dist/
+ui/.vite/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Large or private production assets (keep only documented examples)
+*.fbx
+*.hip
+*.hipnc
+*.blend
+*.blend1
+*.usd
+*.usda
+*.usdc
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
