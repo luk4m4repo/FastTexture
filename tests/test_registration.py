@@ -98,3 +98,18 @@ def test_silhouette_lock_snaps_generated_to_clay_mask(tmp_path: Path):
     assert (outside == outside[0]).all()
     inside = locked[clay]
     assert float((inside != outside[0]).any(axis=1).mean()) > 0.9
+
+
+def test_dark_interior_is_not_treated_as_background(tmp_path: Path):
+    """Dark object pixels close to the background colour must stay foreground."""
+    from fasttexture.pipeline.registration import extract_silhouette
+
+    bg = (23, 24, 28)
+    img = np.zeros((128, 128, 3), np.uint8)
+    img[:] = bg
+    # dark navy hull: colour distance from bg is ~10 (well under old bg_tol=30)
+    img[30:98, 20:110] = (31, 33, 41)
+    mask = extract_silhouette(img, 30.0)
+    assert mask[40, 60] and mask[80, 60]
+    assert mask[30:98, 20:110].sum() > 0.9 * (68 * 90)
+    assert not mask[10, 10]

@@ -72,6 +72,9 @@ class _ViewSources:
         self.gen_scale = self.image.shape[1] / max(clay_res, 1)   # clay px → gen px
         self.reg = record.registration
         self.reg_scale = float(self.reg.scale) if self.reg else 1.0
+        # Per-axis fit when available (AI renders can be slightly wider/taller).
+        self.reg_scale_x = float(getattr(self.reg, "scale_x", None) or self.reg_scale)
+        self.reg_scale_y = float(getattr(self.reg, "scale_y", None) or self.reg_scale)
         self.reg_off = list(self.reg.offset) if self.reg else [0.0, 0.0]
         self.reg_conf = max(float(self.reg.confidence) if self.reg else 1.0, 0.05)
         self.pbr = record.pbr
@@ -92,8 +95,8 @@ class _ViewSources:
         not multiply by ``gen_scale`` again.  Silhouette-locked images live in
         clay pixel space (scale 1, offset 0) and map identically.
         """
-        s = self.reg_scale
-        return (self.reg_off[0] + s * x, self.reg_off[1] + s * y)
+        return (self.reg_off[0] + self.reg_scale_x * x,
+                self.reg_off[1] + self.reg_scale_y * y)
 
 
 def run_bake(store, doc: RunDoc) -> BakeVersion:

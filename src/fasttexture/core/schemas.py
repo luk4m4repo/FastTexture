@@ -142,6 +142,8 @@ class RegistrationResult(BaseModel):
     decision: str = "pending"            # accept | needs_review | reject
     iou: float = 0.0
     scale: float = 1.0
+    scale_x: float | None = None         # per-axis fit (gen px per clay px)
+    scale_y: float | None = None
     offset: list[float] = Field(default_factory=lambda: [0.0, 0.0])
     confidence: float = 0.0
     reason: str = ""

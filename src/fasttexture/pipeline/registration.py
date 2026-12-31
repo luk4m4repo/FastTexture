@@ -34,10 +34,14 @@ def _load(path: str | Path) -> np.ndarray:
 
 
 def extract_silhouette(img: np.ndarray, bg_tol: float) -> np.ndarray:
-    """Object mask from alpha (if present) or border-colour distance.
+    """Object mask from alpha (if present) or flood-filled border background.
 
-    Small islands (badges/watermarks stamped on the background) are dropped:
-    only components at least half the size of the largest one survive.
+    A plain colour-distance threshold punches holes in dark painted areas of
+    the object (navy hull, panel lines, shadows) because they can be close to
+    the background colour, which made registration reject accurate renders.
+    Instead, only background-like pixels *connected to the image border* are
+    treated as background; enclosed dark object pixels stay foreground.
+    Small foreground islands (watermarks/badges) are still dropped.
     """
     if img.ndim == 2:
         return img > 127
@@ -53,22 +57,39 @@ def extract_silhouette(img: np.ndarray, bg_tol: float) -> np.ndarray:
     border = np.concatenate([
         rgb[:k].reshape(-1, 3), rgb[-k:].reshape(-1, 3),
         rgb[:, :k].reshape(-1, 3), rgb[:, -k:].reshape(-1, 3),
-    ])
+    ]).astype(np.float32)
     bg = np.median(border, axis=0)
+    border_dist = np.linalg.norm(border - bg, axis=1)
+    # Background is nearly uniform; keep the tolerance tight enough that a
+    # dark object touching the border is not flooded, but above border noise.
+    p99 = float(np.percentile(border_dist, 99)) if len(border_dist) else 0.0
+    tol = max(4.0, min(float(bg_tol), 8.5, max(4.0, p99 * 2.0)))
+
     dist = np.linalg.norm(rgb.astype(np.float32) - bg.astype(np.float32), axis=2)
-    raw = dist > bg_tol
-    if not raw.any():
-        return raw
+    candidate = dist <= tol
+
     from scipy.ndimage import label as _label
 
-    lbl, n = _label(raw)
-    if n <= 1:
-        return raw
-    sizes = np.bincount(lbl.ravel())
-    sizes[0] = 0
-    largest = sizes.max()
-    keep = sizes >= max(largest * 0.5, 0.005 * h * w)
-    return keep[lbl]
+    lbl, n = _label(candidate)
+    if n:
+        edge_labels = set(np.unique(np.concatenate([lbl[0], lbl[-1], lbl[:, 0], lbl[:, -1]])))
+        edge_labels.discard(0)
+        bg_mask = np.isin(lbl, list(edge_labels))
+    else:
+        bg_mask = np.zeros((h, w), bool)
+    fg = ~bg_mask
+    if not fg.any():
+        # Fallback if the flood fill consumed everything (very noisy image).
+        fg = dist > float(bg_tol)
+
+    lbl, n = _label(fg)
+    if n > 1:
+        sizes = np.bincount(lbl.ravel())
+        sizes[0] = 0
+        largest = sizes.max()
+        keep = sizes >= max(largest * 0.5, 0.005 * h * w)
+        fg = keep[lbl]
+    return fg
 
 
 def _bbox(mask: np.ndarray) -> tuple[float, float, float, float] | None:
@@ -145,30 +166,38 @@ def register_view(
     wc, hc = max(cx1 - cx0, 1.0), max(cy1 - cy0, 1.0)
     wg, hg = max(gx1 - gx0, 1.0), max(gy1 - gy0, 1.0)
 
-    # framing scale (gen px per clay px), separated from the resolution ratio
+    # Framing scale per axis (gen px per clay px).  AI renders can be a few
+    # percent wider/taller than the guide; fitting x and y independently
+    # (within the same bounded tolerance) avoids false mismatches.
     gh, gw = gen_mask.shape[:2]
-    res_ratio = 0.5 * (gw / max(cw, 1) + gh / max(ch, 1))   # gen px per clay px
-    a_s = ((wg / wc) + (hg / hc)) * 0.5                      # observed gen px per clay px
-    framing = a_s / max(res_ratio, 1e-9)
-    framing_c = min(max(framing, float(p["min_scale"])), float(p["max_scale"]))
-    scale = framing_c * res_ratio
+    res_x = gw / max(cw, 1)
+    res_y = gh / max(ch, 1)
+    framing_x = (wg / wc) / max(res_x, 1e-9)
+    framing_y = (hg / hc) / max(res_y, 1e-9)
+    framing_x_c = min(max(framing_x, float(p["min_scale"])), float(p["max_scale"]))
+    framing_y_c = min(max(framing_y, float(p["min_scale"])), float(p["max_scale"]))
+    scale_x = framing_x_c * res_x
+    scale_y = framing_y_c * res_y
+    framing = 0.5 * (framing_x + framing_y)
+    framing_c = 0.5 * (framing_x_c + framing_y_c)
+    scale = 0.5 * (scale_x + scale_y)
 
     # centre alignment, clamped to the allowed translation
     c_cx, c_cy = (cx0 + cx1) / 2, (cy0 + cy1) / 2
     g_cx, g_cy = (gx0 + gx1) / 2, (gy0 + gy1) / 2
-    d_x = g_cx / scale - c_cx
-    d_y = g_cy / scale - c_cy
+    d_x = g_cx / scale_x - c_cx
+    d_y = g_cy / scale_y - c_cy
     max_shift = float(p["max_translate_frac"]) * min(wc, hc)
     d_x_c = min(max(d_x, -max_shift), max_shift)
     d_y_c = min(max(d_y, -max_shift), max_shift)
     # residual displacement that registration cannot (and must not) correct
-    offset_x = g_cx - scale * (c_cx + (d_x - d_x_c))
-    offset_y = g_cy - scale * (c_cy + (d_y - d_y_c))
+    offset_x = g_cx - scale_x * (c_cx + (d_x - d_x_c))
+    offset_y = g_cy - scale_y * (c_cy + (d_y - d_y_c))
 
     # warp generated silhouette into clay space with the fitted transform
     gy_i, gx_i = np.mgrid[0:ch, 0:cw]
-    src_x = np.clip((scale * gx_i + offset_x).astype(np.int32), 0, gw - 1)
-    src_y = np.clip((scale * gy_i + offset_y).astype(np.int32), 0, gh - 1)
+    src_x = np.clip((scale_x * gx_i + offset_x).astype(np.int32), 0, gw - 1)
+    src_y = np.clip((scale_y * gy_i + offset_y).astype(np.int32), 0, gh - 1)
     warped = gen_mask[src_y, src_x]
 
     inter = int(np.logical_and(warped, clay_mask).sum())
@@ -192,15 +221,19 @@ def register_view(
         decision=decision,
         iou=round(iou, 4),
         scale=round(scale, 5),
+        scale_x=round(scale_x, 6),
+        scale_y=round(scale_y, 6),
         offset=[round(offset_x, 2), round(offset_y, 2)],
         confidence=round(min(1.0, iou), 4),
         reason=reason,
         aspect_ok=aspect_ok,
         silhouette_px=int(clay_mask.sum()),
         params={
-            "raw_scale": round(a_s, 4),
+            "raw_scale": round(0.5 * (wg / wc + hg / hc), 4),
             "raw_framing": round(framing, 4),
             "clamped_framing": round(framing_c, 4),
+            "raw_framing_xy": [round(framing_x, 4), round(framing_y, 4)],
+            "clamped_framing_xy": [round(framing_x_c, 4), round(framing_y_c, 4)],
             "max_shift_px": round(max_shift, 2),
             "residual_shift": [round(d_x - d_x_c, 2), round(d_y - d_y_c, 2)],
             "accept_iou": p["accept_iou"],
