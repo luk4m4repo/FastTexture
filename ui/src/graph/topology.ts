@@ -129,10 +129,22 @@ export const PIPELINE: NodeDef[] = [
     inputs: [{ name: 'registration', type: 'registration' }],
     outputs: [{ name: 'glb', type: 'glb' }],
     keywords: ['pbr', 'materials', 'textures', 'mapsGen'],
-    x: COL_W * 6,
+    x: COL_W * 7,
     y: ROW2_Y,
     dir: 'rtl',
     extraTargets: ['top'],
+  },
+  {
+    id: 'pbr_acceptance',
+    label: 'PBR Acceptance',
+    glyph: '✓',
+    hint: 'Review generated PBR maps per view; accept, reject or redo.',
+    inputs: [{ name: 'glb', type: 'glb' }],
+    outputs: [{ name: 'maps', type: 'maps' }],
+    keywords: ['pbracc', 'pbraceptance', 'acceptpbr', 'reviewpbr'],
+    x: COL_W * 6,
+    y: ROW2_Y,
+    dir: 'rtl',
   },
   {
     id: 'geometry_maps',
@@ -425,6 +437,11 @@ export const NODE_INFO: Record<string, { hint: string; detail: string }> = {
     hint: 'Derives BaseColor / Roughness / Metallic / Normal / AO per view.',
     detail:
       'Builds a per-view material packet from the accepted image plus geometry priors. Derived = free local heuristics; fal PATINA = optional cloud PBR. These packets feed the bake.',
+  },
+  pbr_acceptance: {
+    hint: 'Review PBR maps per view — accept, reject to derived, or redo.',
+    detail:
+      'Every cloud-generated PBR packet (image or fal) waits here for acceptance before the bake. Inspect roughness / metallic / normal / AO thumbnails per view: Accept keeps the maps, Reject swaps that view to the deterministic derived maps, Retry PBR regenerates it with the configured provider (paid). Accept all PBR resolves them in one click; then Next bakes. Derived maps are accepted automatically.',
   },
   geometry_maps: {
     hint: 'Geometry-derived maps: normal, AO, curvature.',

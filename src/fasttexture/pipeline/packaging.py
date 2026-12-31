@@ -54,7 +54,14 @@ def run_package(store, doc: RunDoc) -> dict[str, Any]:
         contact.save(pkg / "contact_sheet.png", format="PNG")
 
     # ---- preview GLB + PNG --------------------------------------------- #
-    preview_glb = _preview_glb(run_root, doc, bake, pkg)
+    preview_glb = _preview_glb(run_root, doc, bake, pkg, filename="preview.glb")
+    # Keep one preview GLB per bake version so the Iterations panel can
+    # compare the latest result against any earlier processed version.
+    for b in doc.bakes:
+        rel_v = _preview_glb(run_root, doc, b, pkg,
+                             filename=f"preview_v{b.version}.glb")
+        if rel_v:
+            b.preview_glb = rel_v
     preview_png = _preview_png(run_root, doc, pkg)
 
     return {
@@ -181,7 +188,8 @@ def _read_png(path: Path) -> np.ndarray:
     return np.asarray(Image.open(path))
 
 
-def _preview_glb(run_root: Path, doc: RunDoc, bake: Any, pkg: Path) -> str | None:
+def _preview_glb(run_root: Path, doc: RunDoc, bake: Any, pkg: Path,
+                  *, filename: str = "preview.glb") -> str | None:
     base = run_root / "bake" / f"v{bake.version}" / "BaseColor.png"
     mr_path = run_root / "bake" / f"v{bake.version}"
     rough_p = mr_path / "Roughness.png"
@@ -194,7 +202,7 @@ def _preview_glb(run_root: Path, doc: RunDoc, bake: Any, pkg: Path) -> str | Non
     packet = run_root / "geometry" / "mesh_packet.npz"
     if not packet.exists():
         return None
-    out = pkg / "preview.glb"
+    out = pkg / filename
 
     base_png = base.read_bytes()
     if rough_p.exists() and metal_p.exists():
@@ -221,7 +229,7 @@ def _preview_glb(run_root: Path, doc: RunDoc, bake: Any, pkg: Path) -> str | Non
                        and _ao_looks_usable(ao_p) else None),
         name=doc.asset.name,
     )
-    return "package/preview.glb"
+    return f"package/{filename}"
 
 
 def _ao_looks_usable(path: Path) -> bool:

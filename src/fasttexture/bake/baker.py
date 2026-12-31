@@ -109,6 +109,7 @@ def run_bake(store, doc: RunDoc) -> BakeVersion:
     """Bake the current accepted views into a new atlas version (free)."""
     run_root = store.dir
     settings = doc.settings.bake
+    rm = settings.remap
     atlas_size = int(settings.atlas_size)
 
     accepted = [v for v in doc.views if v.status.value == "accepted" and v.generated]
@@ -242,6 +243,13 @@ def run_bake(store, doc: RunDoc) -> BakeVersion:
         base_hf[sel] = sample_bilinear(src.image, xg, yg) - sample_bilinear(blurred, xg, yg)
     basecolor_tex = np.clip(base_low + base_hf, 0, 255)
 
+    # User remap of basecolor (brightness/contrast around mid-gray)
+    if rm.basecolor_brightness != 1.0 or rm.basecolor_contrast != 1.0:
+        c = basecolor_tex / 255.0
+        c = (c - 0.5) * float(rm.basecolor_contrast) + 0.5
+        c = c * float(rm.basecolor_brightness)
+        basecolor_tex = np.clip(c * 255.0, 0, 255)
+
     if settings.albedo_mode.value == "delight_full":
         best_view = int(np.bincount(best_idx[observed], minlength=n_views).argmax())
         clay_lum = _clay_luminance(run_root, accepted[best_view])
@@ -287,6 +295,19 @@ def run_bake(store, doc: RunDoc) -> BakeVersion:
         sw = w.sum(axis=0)
         data[channel] = np.where(sw > 0, (w * s).sum(axis=0) / np.maximum(sw, 1e-9),
                                  float(NEUTRAL[channel]))
+
+    # User value remaps (applied to the final maps)
+    if "roughness" in data:
+        data["roughness"] = np.clip(
+            rm.roughness_min + (rm.roughness_max - rm.roughness_min) * np.clip(data["roughness"], 0, 1),
+            0, 1).astype(np.float32)
+    if "metallic" in data:
+        data["metallic"] = np.clip(
+            rm.metallic_min + (rm.metallic_max - rm.metallic_min) * np.clip(data["metallic"], 0, 1),
+            0, 1).astype(np.float32)
+    if "ao" in data and rm.ao_strength != 1.0:
+        data["ao"] = np.clip(1.0 - rm.ao_strength * (1.0 - np.clip(data["ao"], 0, 1)),
+                             0, 1).astype(np.float32)
 
     # ------------------------------------------------------------------ #
     # normal → tangent space, renormalized
@@ -334,6 +355,9 @@ def run_bake(store, doc: RunDoc) -> BakeVersion:
     b_ *= np.where(np.sum(b_ * Bn, axis=1) < 0, -1.0, 1.0)[:, None]
     nt = np.stack([np.sum(nworld * t_, axis=1), np.sum(nworld * b_, axis=1),
                    np.sum(nworld * N, axis=1)], axis=1)
+    if rm.normal_strength != 1.0:
+        nt[:, 0] *= float(rm.normal_strength)
+        nt[:, 1] *= float(rm.normal_strength)
     nlen2 = np.linalg.norm(nt, axis=1, keepdims=True)
     nlen2[nlen2 < 1e-9] = 1.0
     normal_tex = np.clip((nt / nlen2) * 0.5 + 0.5, 0, 1)
@@ -427,6 +451,7 @@ def run_bake(store, doc: RunDoc) -> BakeVersion:
         "ao_source": ao_source,
         "views_used": [v.name for v in accepted],
         "albedo_mode": settings.albedo_mode.value,
+        "remap": rm.model_dump(mode="json"),
         "map_provenance": provenance,
     }
 

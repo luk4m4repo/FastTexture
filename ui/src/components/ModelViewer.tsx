@@ -6,12 +6,27 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 
 export type ViewerMode = 'textured' | 'clay' | 'wireframe';
 
+export interface ViewerRemap {
+  roughness?: number;
+  metalness?: number;
+  normal?: number;
+  ao?: number;
+  brightness?: number;
+  contrast?: number;
+}
+
+const DEFAULT_REMAP: Required<ViewerRemap> = {
+  roughness: 1, metalness: 1, normal: 1, ao: 1, brightness: 1, contrast: 1,
+};
+
 interface Props {
   /** Relative or absolute GLB URL. Empty shows the empty state. */
   url?: string | null;
   /** Run id used to resolve workspace-relative GLBs through the artifact API. */
   runId?: string;
   mode?: ViewerMode;
+  /** Live PBR map remap preview multipliers. */
+  remap?: ViewerRemap;
   /** 0..2 environment brightness. */
   envIntensity?: number;
   /** degrees, rotates the IBL environment */
@@ -47,6 +62,7 @@ interface Framing {
 export default function ModelViewer({
   url,
   mode = 'textured',
+  remap,
   envIntensity = 1,
   envRotation = 0,
   resetKey = 0,
@@ -269,6 +285,35 @@ export default function ModelViewer({
       else if (mode === 'wireframe') mesh.material = WIRE;
     });
   }, [mode, status]);
+
+  /* ---- live PBR map remap preview -------------------------------- */
+  const remapKey = [
+    remap?.roughness ?? 1, remap?.metalness ?? 1, remap?.normal ?? 1,
+    remap?.ao ?? 1, remap?.brightness ?? 1, remap?.contrast ?? 1,
+  ].join(',');
+  useEffect(() => {
+    const st = stateRef.current;
+    if (!st?.model) return;
+    const r = { ...DEFAULT_REMAP, ...(remap ?? {}) };
+    st.model.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const original = mesh.userData.__ftOriginal as THREE.Material | undefined;
+      if (!original || !(original as THREE.MeshStandardMaterial).isMeshStandardMaterial) return;
+      if (mode !== 'textured') return;
+      const mat = original as THREE.MeshStandardMaterial;
+      mat.roughness = r.roughness;
+      mat.metalness = r.metalness;
+      mat.aoMapIntensity = r.ao;
+      mat.normalScale.set(r.normal, r.normal);
+      const b = Math.max(0, r.brightness);
+      const c = Math.max(0, r.contrast);
+      // brightness/contrast approximated via color scalar (live preview)
+      const v = Math.max(0, b * (1 + (c - 1) * 0.5));
+      mat.color.setRGB(v, v, v);
+      mat.needsUpdate = true;
+    });
+  }, [remapKey, mode, status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ---- environment intensity / rotation -------------------------- */
   useEffect(() => {

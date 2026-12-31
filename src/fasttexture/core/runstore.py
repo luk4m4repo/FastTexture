@@ -169,6 +169,19 @@ class RunStore:
             node.artifacts = [
                 c.path for v in doc.views if v.pbr for c in v.pbr.channels.values() if c.path
             ][:50]
+        elif node.id == "pbr_acceptance":
+            node.provider = doc.settings.pbr_provider.value
+            with_pbr = [v for v in doc.views if v.pbr]
+            node.params = {
+                "total": len(with_pbr),
+                "accepted": sum(1 for v in with_pbr if v.pbr.accepted),
+                "pending_review": sum(1 for v in with_pbr if not v.pbr.accepted),
+            }
+            node.artifacts = [
+                c.path for v in with_pbr if not v.pbr.accepted
+                for name, c in v.pbr.channels.items()
+                if name in {"roughness", "metallic", "normal", "ao"} and c.path
+            ][:16]
         elif node.id == "surface_bake" and doc.latest_bake:
             bake = next((b for b in doc.bakes if b.version == doc.latest_bake), None)
             if bake:
@@ -292,6 +305,13 @@ def derive_next_action(doc: RunDoc) -> str:
     if s == RunState.PBR:
         left = [v.name for v in doc.views if v.status == ViewStatus.ACCEPTED and not v.pbr]
         return f"Next: compute PBR maps for {len(left)} accepted view(s) ({doc.settings.pbr_provider.value})."
+    if s == RunState.PBR_REVIEW:
+        pending = [v.name for v in doc.views
+                   if v.status == ViewStatus.ACCEPTED and v.pbr and not v.pbr.accepted]
+        if pending:
+            return (f"Review PBR maps for {len(pending)} view(s) — accept/reject them "
+                    "(or Accept all PBR), then Next bakes.")
+        return "PBR maps accepted — Next starts the bake (free)."
     if s == RunState.BAKE:
         return "Run `fasttexture next` (or `fasttexture bake`) to bake the UV atlas — free, repeatable."
     if s == RunState.COVERAGE:

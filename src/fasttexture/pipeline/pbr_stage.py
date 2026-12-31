@@ -47,9 +47,10 @@ def _save_channel(path: Path, arr: np.ndarray) -> None:
         Image.fromarray(arr[..., :3]).save(path, format="PNG")
 
 
-def run_pbr_for_view(store, doc: RunDoc, view: ViewRecord, *, force: bool = False) -> PBRRecord:
+def run_pbr_for_view(store, doc: RunDoc, view: ViewRecord, *, force: bool = False,
+                     provider_override: str | None = None) -> PBRRecord:
     """Produce (or reuse) the PBR packet for one accepted view."""
-    if view.pbr and not force:
+    if view.pbr and not force and provider_override is None:
         return view.pbr
 
     run_root = store.dir
@@ -67,7 +68,7 @@ def run_pbr_for_view(store, doc: RunDoc, view: ViewRecord, *, force: bool = Fals
         meta={"image_provider": doc.settings.provider.value, "run_id": doc.run_id},
     )
 
-    provider_name = doc.settings.pbr_provider.value
+    provider_name = provider_override or doc.settings.pbr_provider.value
     warnings: list[str] = []
     fallback_used = False
     channels_np: dict[str, np.ndarray] = {}
@@ -140,12 +141,18 @@ def run_pbr_for_view(store, doc: RunDoc, view: ViewRecord, *, force: bool = Fals
             fallback=False,
         )
 
+    # Cloud PBR (fal / image) must be reviewed in the PBR Acceptance step;
+    # deterministic derived maps (including automatic fallbacks) pass directly.
+    needs_review = (provider_name in {"fal", "image"} and paid and not fallback_used
+                    and not doc.settings.auto_approve)
     record = PBRRecord(
         provider=provider_name,
         at=_now(),
         fallback_used=fallback_used,
         warnings=warnings,
         channels=pbr_channels,
+        accepted=not needs_review,
+        review_note="cloud PBR maps generated — review before baking" if needs_review else None,
     )
 
     # surface packet (contract artifact)

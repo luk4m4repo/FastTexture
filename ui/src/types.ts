@@ -68,21 +68,21 @@ export interface BakeVersion {
 
 export interface GalleryItem {
   id: string;
-  kind: 'style_sheet' | 'view' | string;
-  group: string;
-  view: string;
-  version: number;
-  label: string;
   image: string;
-  locked?: string | null;
+  category: string;
+  view: string;
+  version: number | null;
+  map: string;
+  stage?: string;
+  label: string;
   prompt: string;
   refs: string[];
+  provider?: string;
   provenance?: Record<string, unknown>;
   registration?: Record<string, unknown> | null;
   status?: string | null;
   active?: boolean;
-  stale?: boolean;
-  clay?: string | null;
+  current?: boolean;
   overlay?: string | null;
   created_at?: string;
 }

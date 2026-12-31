@@ -26,6 +26,7 @@ class RunState(StrEnum):
     NEEDS_STYLE_REVIEW = "needs_style_review"
     VIEWS = "views"
     PBR = "pbr"
+    PBR_REVIEW = "pbr_review"
     BAKE = "bake"
     COVERAGE = "coverage"
     PACKAGE = "package"
@@ -90,6 +91,20 @@ class Budget(BaseModel):
         return max(0, self.max_paid_calls - self.paid_calls)
 
 
+class MapRemapSettings(BaseModel):
+    """Value remaps applied to PBR maps at bake time (and previewed live)."""
+    model_config = ConfigDict(extra="forbid")
+
+    roughness_min: float = 0.0
+    roughness_max: float = 1.0
+    metallic_min: float = 0.0
+    metallic_max: float = 1.0
+    ao_strength: float = 1.0          # 0 = flat white AO, 1 = original, >1 deeper
+    normal_strength: float = 1.0      # multiplies tangent-space XY slope
+    basecolor_brightness: float = 1.0
+    basecolor_contrast: float = 1.0
+
+
 class BakeSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -104,6 +119,7 @@ class BakeSettings(BaseModel):
     albedo_mode: AlbedoMode = AlbedoMode.PRESERVE_ART
     coverage_accept_threshold: float = 0.85   # below this, report extrapolation
     max_repair_views: int = 0                 # 0 = never auto-spend on extra repair views
+    remap: MapRemapSettings = Field(default_factory=MapRemapSettings)
 
 
 class RunSettings(BaseModel):
@@ -173,6 +189,8 @@ class PBRRecord(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     channels: dict[str, PBRChannel] = Field(default_factory=dict)
     packet: str | None = None         # surface_packet.json rel path
+    accepted: bool = True             # PBR acceptance gate (cloud PBR starts unreviewed)
+    review_note: str | None = None
 
 
 class ViewRecord(BaseModel):

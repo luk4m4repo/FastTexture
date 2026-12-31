@@ -104,6 +104,12 @@ export function nextStepLabel(run: Run | null | undefined): string {
         : `Next — Run PBR (${accepted})`;
     case 'pbr':
       return 'Next — Compute PBR';
+    case 'pbr_review': {
+      const pendingPbr = views.filter(
+        (v) => String(v.status ?? '').toLowerCase() === 'accepted' && v.pbr && !(v.pbr as Record<string, unknown>).accepted,
+      ).length;
+      return pendingPbr > 0 ? `Next — Review PBR (${pendingPbr})` : 'Next — Bake textures';
+    }
     case 'bake':
       return 'Next — Bake textures';
     case 'coverage':

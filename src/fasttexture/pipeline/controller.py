@@ -240,6 +240,14 @@ class RunController:
                 result["message"] = self._retry(doc, view=view, note=note)
             elif action == "retry_all_views":
                 result["message"] = self._retry_all_views(doc)
+            elif action == "accept_pbr":
+                result["message"] = self._accept_pbr(doc, view, note)
+            elif action == "reject_pbr":
+                result["message"] = self._reject_pbr(doc, view)
+            elif action == "retry_pbr":
+                result["message"] = self._retry_pbr(doc, view)
+            elif action == "accept_all_pbr":
+                result["message"] = self._accept_all_pbr(doc)
             elif action == "bake":
                 result["message"] = self._do_bake(doc)
             elif action == "package":
@@ -291,6 +299,8 @@ class RunController:
             return self._views_unit(doc)
         if st == RunState.PBR:
             return self._pbr_unit(doc)
+        if st == RunState.PBR_REVIEW:
+            return self._pbr_review_unit(doc)
         if st == RunState.BAKE:
             return self._do_bake(doc)
         if st == RunState.COVERAGE:
@@ -620,12 +630,75 @@ class RunController:
             # Do not batch through paid failures blindly; let the user inspect.
             return (f"PBR done for {done} view(s); failed: {', '.join(failed)} — "
                     "check errors, then next to continue")
-        doc.state = RunState.BAKE
+        doc.state = RunState.PBR_REVIEW
+        pending = [v.name for v in doc.views
+                   if v.status == ViewStatus.ACCEPTED and v.pbr and not v.pbr.accepted]
         msg = (f"PBR complete for {done} view(s)"
                + (f" (fallbacks/failed: {', '.join(failed)})" if failed else "")
-               + " — ready to bake (free)")
+               + (" — review PBR maps (accept/reject), then Next bakes"
+                  if pending else " — maps accepted automatically — Next bakes (free)"))
         self.store.log(doc, msg)
         return msg
+
+    # ---- PBR acceptance --------------------------------------------------- #
+    def _pbr_review_unit(self, doc: RunDoc) -> str:
+        pending = [v.name for v in doc.views
+                   if v.status == ViewStatus.ACCEPTED and v.pbr and not v.pbr.accepted]
+        if pending:
+            return (f"PBR maps awaiting review: {', '.join(pending)} — accept/reject them "
+                    "(or Accept all PBR), then Next bakes")
+        done = sum(1 for v in doc.views if v.status == ViewStatus.ACCEPTED and v.pbr)
+        doc.state = RunState.BAKE
+        msg = f"PBR accepted for {done} view(s) — ready to bake (free)"
+        self.store.log(doc, msg)
+        return msg
+
+    def _pbr_target(self, doc: RunDoc, view: str | None) -> ViewRecord:
+        if not view:
+            raise ValidationError("a view name is required")
+        rec = doc.view(view)
+        if rec is None:
+            raise ValidationError(f"unknown view: {view}")
+        if rec.pbr is None:
+            raise ValidationError(f"view {view} has no PBR maps")
+        return rec
+
+    def _accept_pbr(self, doc: RunDoc, view: str | None, note: str | None) -> str:
+        rec = self._pbr_target(doc, view)
+        rec.pbr.accepted = True
+        rec.pbr.review_note = note or "accepted by operator"
+        self.store.log(doc, f"PBR accepted for {rec.name}")
+        return f"PBR maps for {rec.name} accepted"
+
+    def _reject_pbr(self, doc: RunDoc, view: str | None) -> str:
+        rec = self._pbr_target(doc, view)
+        # Rejecting cloud maps replaces them with the deterministic derived packet.
+        new_rec = run_pbr_for_view(self.store, doc, rec, force=True, provider_override="derived")
+        new_rec.accepted = True
+        new_rec.review_note = "cloud PBR rejected — using derived maps"
+        self.store.log(doc, f"PBR rejected for {rec.name} — derived fallback applied",
+                       level="warning")
+        return f"PBR maps for {rec.name} rejected — using derived maps"
+
+    def _retry_pbr(self, doc: RunDoc, view: str | None) -> str:
+        rec = self._pbr_target(doc, view)
+        if doc.settings.pbr_provider in {PBRProviderName.FAL, PBRProviderName.IMAGE}:
+            budgets.check(doc, paid=True)
+        new_rec = run_pbr_for_view(self.store, doc, rec, force=True)
+        if new_rec.accepted:
+            return f"PBR recomputed for {rec.name} ({new_rec.provider}) — accepted"
+        return f"PBR recomputed for {rec.name} ({new_rec.provider}) — awaiting review"
+
+    def _accept_all_pbr(self, doc: RunDoc) -> str:
+        n = 0
+        for v in doc.views:
+            if v.status == ViewStatus.ACCEPTED and v.pbr and not v.pbr.accepted:
+                v.pbr.accepted = True
+                v.pbr.review_note = "accepted by operator (accept all)"
+                n += 1
+        if n:
+            self.store.log(doc, f"PBR accepted for {n} view(s) (accept all)")
+        return f"accepted PBR maps for {n} view(s)" if n else "no PBR maps awaiting review"
 
     # ---- coverage -------------------------------------------------------- #
     def _coverage_unit(self, doc: RunDoc) -> str:
@@ -851,9 +924,9 @@ class RunController:
                 if any(v.pbr for v in doc.views):
                     for v in doc.views:
                         v.pbr = None
-                    if doc.state in {RunState.PBR, RunState.BAKE, RunState.COVERAGE,
-                                     RunState.PACKAGE, RunState.SHARE, RunState.DONE,
-                                     RunState.VIEWS}:
+                    if doc.state in {RunState.PBR, RunState.PBR_REVIEW, RunState.BAKE,
+                                     RunState.COVERAGE, RunState.PACKAGE, RunState.SHARE,
+                                     RunState.DONE, RunState.VIEWS}:
                         doc.state = RunState.PBR
                     changed.append("pbr_recompute")
         if payload.get("seed") is not None:
@@ -872,7 +945,12 @@ class RunController:
             from ..core.schemas import BakeSettings
 
             current = doc.settings.bake.model_dump(mode="json")
-            merged = {**current, **payload["bake"]}
+            bake_payload = dict(payload["bake"])
+            if isinstance(bake_payload.get("remap"), dict):
+                bake_payload["remap"] = {
+                    **current.get("remap", {}), **bake_payload["remap"],
+                }
+            merged = {**current, **bake_payload}
             doc.settings.bake = BakeSettings.model_validate(merged)
             changed.append("bake")
             if doc.latest_bake is not None:
@@ -899,8 +977,9 @@ class RunController:
             rec.note = note or "retry requested"
             rec.updated_at = _now()
             self.store.mark_stale(doc, ["surface_bake"])
-            if doc.state in {RunState.PBR, RunState.BAKE, RunState.COVERAGE,
-                             RunState.PACKAGE, RunState.SHARE, RunState.DONE}:
+            if doc.state in {RunState.PBR, RunState.PBR_REVIEW, RunState.BAKE,
+                             RunState.COVERAGE, RunState.PACKAGE, RunState.SHARE,
+                             RunState.DONE}:
                 doc.state = RunState.VIEWS
             self.store.log(doc, f"retrying view {view}"
                                 + (f": {note}" if note else "") + "…")
@@ -919,8 +998,9 @@ class RunController:
                 rec.status = ViewStatus.PENDING
                 rec.error = None
         if failed:
-            if doc.state in {RunState.PBR, RunState.BAKE, RunState.COVERAGE,
-                             RunState.PACKAGE, RunState.SHARE, RunState.DONE}:
+            if doc.state in {RunState.PBR, RunState.PBR_REVIEW, RunState.BAKE,
+                             RunState.COVERAGE, RunState.PACKAGE, RunState.SHARE,
+                             RunState.DONE}:
                 doc.state = RunState.VIEWS
             self.store.log(doc, f"retry: reset {len(failed)} failed view(s)")
             return f"reset {len(failed)} failed view(s) — run next"
@@ -932,6 +1012,7 @@ class RunController:
                 "sequential_views": RunState.VIEWS,
                 "registration": RunState.VIEWS,
                 "pbr": RunState.PBR,
+                "pbr_acceptance": RunState.PBR_REVIEW,
                 "surface_bake": RunState.BAKE,
                 "coverage_repair": RunState.COVERAGE,
                 "package": RunState.PACKAGE,
@@ -985,6 +1066,9 @@ class RunController:
     def _resume_state(doc: RunDoc) -> RunState:
         if any(v.status == ViewStatus.ACCEPTED and not v.pbr for v in doc.views):
             return RunState.PBR
+        if any(v.status == ViewStatus.ACCEPTED and v.pbr and not v.pbr.accepted
+               for v in doc.views):
+            return RunState.PBR_REVIEW
         drafts = _draft_names(doc)
         if drafts and all(
             doc.view(n) is not None

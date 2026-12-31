@@ -301,6 +301,137 @@ function ViewCard({
 }
 
 /* ------------------------------------------------------------------ */
+/* PBR acceptance panel                                                */
+/* ------------------------------------------------------------------ */
+
+interface PbrChannelView {
+  path?: string;
+  source?: string;
+  provider?: string;
+  fallback?: boolean;
+}
+interface PbrView {
+  provider?: string;
+  accepted?: boolean;
+  fallback_used?: boolean;
+  review_note?: string | null;
+  channels?: Record<string, PbrChannelView>;
+}
+
+function PbrReviewPanel({ run }: { run: Run }) {
+  const runAction = useStore((s) => s.runAction);
+  const actionBusy = useStore((s) => s.actionBusy);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const views = (run.views ?? []).filter(
+    (v) => String(v.status ?? '').toLowerCase() === 'accepted' && Boolean((v as unknown as { pbr?: PbrView }).pbr),
+  );
+  if (views.length === 0) {
+    return <p className="insp-help">No PBR maps yet. Run Next at the PBR stage first.</p>;
+  }
+  const pending = views.filter(
+    (v) => !(v as unknown as { pbr?: PbrView }).pbr?.accepted,
+  ).length;
+
+  const act = async (key: string, body: Record<string, unknown>, msg: string) => {
+    setBusyKey(key);
+    try {
+      await runAction(run.id, body, { successMessage: msg });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  return (
+    <div className="pbr-review">
+      <div className="pbr-review-head">
+        <span className="muted">
+          {pending > 0 ? `${pending} view(s) awaiting PBR acceptance` : 'All PBR maps accepted'}
+          {' · '}provider: {String(run.pbr_provider ?? '—')}
+        </span>
+        <ActionButton
+          size="sm"
+          variant="success"
+          busy={busyKey === 'all'}
+          disabled={Boolean(actionBusy) || pending === 0}
+          title="Accept every pending PBR packet so the bake can run."
+          onClick={() => void act('all', { action: 'accept_all_pbr' }, 'All PBR maps accepted.')}
+        >
+          ✓ Accept all PBR
+        </ActionButton>
+      </div>
+      <div className="pbr-list">
+        {views.map((v) => {
+          const pbr = (v as unknown as { pbr?: PbrView }).pbr;
+          if (!pbr) return null;
+          const accepted = pbr.accepted !== false;
+          const maps = ['roughness', 'metallic', 'normal', 'ao', 'height']
+            .map((m) => ({ m, ch: pbr.channels?.[m] }))
+            .filter((x) => x.ch?.path);
+          const paid = ['fal', 'image'].includes(String(pbr.provider));
+          return (
+            <article key={v.id} className={`pbr-card ${accepted ? 'is-accepted' : 'is-pending'}`}>
+              <header>
+                <strong>{v.name ?? v.id}</strong>
+                <StatusBadge status={accepted ? 'accepted' : 'needs_review'} />
+                <span className="chip">{pbr.provider ?? '—'}</span>
+                {pbr.fallback_used && <span className="chip">fallback</span>}
+              </header>
+              {pbr.review_note && <p className="pbr-note">{pbr.review_note}</p>}
+              <div className="pbr-maps">
+                {maps.map(({ m, ch }) => (
+                  <figure key={m} title={`${m} — ${ch?.source ?? ''} ${ch?.provider ?? ''}`}>
+                    <ArtifactImage
+                      runId={run.id}
+                      path={ch?.path}
+                      alt={`${v.name ?? v.id} ${m} map`}
+                      fallbackText="—"
+                    />
+                    <figcaption>{m}</figcaption>
+                  </figure>
+                ))}
+              </div>
+              <div className="view-actions">
+                <ActionButton
+                  size="sm"
+                  variant="success"
+                  busy={busyKey === `a-${v.id}`}
+                  disabled={Boolean(actionBusy) || accepted}
+                  title="Keep these PBR maps for the bake."
+                  onClick={() => void act(`a-${v.id}`, { action: 'accept_pbr', view: v.id }, `PBR accepted: ${v.name}.`)}
+                >
+                  Accept
+                </ActionButton>
+                <ActionButton
+                  size="sm"
+                  variant="danger"
+                  busy={busyKey === `r-${v.id}`}
+                  disabled={Boolean(actionBusy)}
+                  title="Reject these cloud PBR maps and replace them with the free deterministic derived maps for this view."
+                  onClick={() => void act(`r-${v.id}`, { action: 'reject_pbr', view: v.id }, `PBR rejected → derived: ${v.name}.`)}
+                >
+                  Reject → derived
+                </ActionButton>
+                <ActionButton
+                  size="sm"
+                  busy={busyKey === `t-${v.id}`}
+                  disabled={Boolean(actionBusy)}
+                  title={paid
+                    ? 'Regenerate this view’s PBR maps with the configured provider (one paid call).'
+                    : 'Regenerate this view’s derived PBR maps (free).'}
+                  onClick={() => void act(`t-${v.id}`, { action: 'retry_pbr', view: v.id }, `PBR retried: ${v.name}.`)}
+                >
+                  ↻ Retry PBR
+                </ActionButton>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* inspector                                                           */
 /* ------------------------------------------------------------------ */
 
@@ -795,6 +926,7 @@ export default function Inspector({ run }: Props) {
                 PBR runs on accepted views when you press <strong>Next</strong> (top bar or ← Run controls).
               </p>
             )}
+            {selectedNodeId === 'pbr_acceptance' && <PbrReviewPanel run={run} />}
           </div>
         )}
       </Section>

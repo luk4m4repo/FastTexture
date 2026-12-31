@@ -601,11 +601,77 @@ function CompareTab({ run }: { run: Run }) {
 /* model tab                                                           */
 /* ------------------------------------------------------------------ */
 
+interface RemapValues {
+  roughness_min: number; roughness_max: number;
+  metallic_min: number; metallic_max: number;
+  ao_strength: number; normal_strength: number;
+  basecolor_brightness: number; basecolor_contrast: number;
+}
+
+const DEFAULT_MAP_REMAP: RemapValues = {
+  roughness_min: 0, roughness_max: 1, metallic_min: 0, metallic_max: 1,
+  ao_strength: 1, normal_strength: 1, basecolor_brightness: 1, basecolor_contrast: 1,
+};
+
+function remapFromRun(run: Run): RemapValues {
+  const raw = (run as unknown as { settings?: { bake?: { remap?: Partial<RemapValues> } } })
+    .settings?.bake?.remap ?? {};
+  return { ...DEFAULT_MAP_REMAP, ...raw };
+}
+
 function ModelTab({ run }: { run: Run }) {
   const [mode, setMode] = useState<ViewerMode>('textured');
   const [env, setEnv] = useState(1);
   const [rot, setRot] = useState(0);
   const [reset, setReset] = useState(0);
+  const [remap, setRemap] = useState<RemapValues>(() => remapFromRun(run));
+  const [applying, setApplying] = useState(false);
+  const saveSettings = useStore((s) => s.saveSettings);
+  const runAction = useStore((s) => s.runAction);
+  const actionBusy = useStore((s) => s.actionBusy);
+  const runKey = `${run.id}:${JSON.stringify(remapFromRun(run))}`;
+  useEffect(() => {
+    setRemap(remapFromRun(run));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runKey]);
+  const statusNow = String(run.status ?? '').toLowerCase();
+  const canBakeNow = ['bake', 'coverage', 'package', 'share', 'done'].includes(statusNow);
+  const remapDirty = JSON.stringify(remap) !== JSON.stringify(remapFromRun(run));
+  const previewRemap = {
+    roughness: Math.max(0.02, remap.roughness_max - remap.roughness_min),
+    metalness: Math.max(0.02, remap.metallic_max - remap.metallic_min),
+    normal: remap.normal_strength,
+    ao: remap.ao_strength,
+    brightness: remap.basecolor_brightness,
+    contrast: remap.basecolor_contrast,
+  };
+  const setField = (k: keyof RemapValues, v: number) =>
+    setRemap((r) => ({ ...r, [k]: v }));
+
+  async function applyRemap() {
+    setApplying(true);
+    try {
+      const ok = await saveSettings(run.id, { bake: { remap } });
+      if (ok) {
+        await runAction(run.id, { action: 'bake' }, {
+          successMessage: 'Remapped maps baked — run Next through coverage/package to refresh the GLB.',
+        });
+      }
+    } finally {
+      setApplying(false);
+    }
+  }
+
+  const sliders: Array<[keyof RemapValues, string, number, number, number]> = [
+    ['roughness_min', 'rough min', 0, 1, 0.01],
+    ['roughness_max', 'rough max', 0, 1, 0.01],
+    ['metallic_min', 'metal min', 0, 1, 0.01],
+    ['metallic_max', 'metal max', 0, 1, 0.01],
+    ['normal_strength', 'normal ×', 0, 3, 0.05],
+    ['ao_strength', 'AO ×', 0, 2, 0.05],
+    ['basecolor_brightness', 'brightness', 0.2, 2, 0.02],
+    ['basecolor_contrast', 'contrast', 0.2, 2, 0.02],
+  ];
 
   return (
     <div className="model-tab">
@@ -659,10 +725,61 @@ function ModelTab({ run }: { run: Run }) {
         </ActionButton>
       </div>
 
+      <details className="remap-panel" open>
+        <summary>
+          <span>Map remap (live preview)</span>
+          <span className="muted">
+            {remapDirty ? 'unsaved' : 'applied on bake'}
+          </span>
+        </summary>
+        <div className="remap-grid">
+          {sliders.map(([k, label, min, max, step]) => (
+            <label key={k} className="slider remap-slider">
+              <span>{label}</span>
+              <input
+                type="range"
+                min={min}
+                max={max}
+                step={step}
+                value={remap[k]}
+                onChange={(e) => setField(k, Number(e.target.value))}
+                aria-label={label}
+              />
+              <output>{remap[k].toFixed(2)}</output>
+            </label>
+          ))}
+        </div>
+        <div className="remap-actions">
+          <ActionButton
+            size="sm"
+            variant="primary"
+            busy={applying || Boolean(actionBusy)}
+            disabled={!canBakeNow || Boolean(actionBusy) || !remapDirty}
+            title="Save these remap values and re-bake (free). Bake applies them to BaseColor/Roughness/Metallic/Normal/AO maps; run Next through coverage/package to refresh the GLB."
+            onClick={() => void applyRemap()}
+          >
+            ✓ Apply &amp; re-bake maps
+          </ActionButton>
+          <ActionButton
+            size="sm"
+            variant="ghost"
+            disabled={Boolean(actionBusy)}
+            onClick={() => setRemap(DEFAULT_MAP_REMAP)}
+          >
+            Reset values
+          </ActionButton>
+          <span className="muted remap-hint">
+            Live preview approximates range/strength; Apply writes the exact remap into the bake maps.
+            {!canBakeNow && ' Bake once first to enable Apply.'}
+          </span>
+        </div>
+      </details>
+
       <ModelViewer
         url={artifactUrl(run.id, run.latest_preview_glb ?? '')}
         runId={run.id}
         mode={mode}
+        remap={previewRemap}
         envIntensity={env}
         envRotation={rot}
         resetKey={reset}

@@ -42,7 +42,7 @@ def test_api_smoke(client: TestClient):
     assert r.status_code == 200
     doc = r.json()
     assert doc["schema_version"] == 1
-    assert len(doc["nodes"]) == 13
+    assert len(doc["nodes"]) == 14
     node = doc["nodes"][0]
     for key in ("id", "label", "type", "status", "inputs", "outputs",
                 "params", "artifacts", "error", "provider", "cost"):

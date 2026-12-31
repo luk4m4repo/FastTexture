@@ -2463,3 +2463,126 @@ select.input {
 .view-card.is-needs_review { border-color: rgba(245, 165, 36, 0.6); border-left-color: var(--warn); }
 .view-card.is-accepted.is-selected,
 .view-card.is-rejected.is-selected { box-shadow: 0 0 0 2px rgba(110, 168, 254, 0.3); }
+
+/* ---- gallery filters / chips ----------------------------------- */
+.gallery-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  align-items: center;
+}
+.gallery-search { flex: 1 1 220px; min-width: 160px; }
+.checkbox-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.gallery-cats { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-btn {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text-dim);
+  border-radius: 99px;
+  padding: 3px 10px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.chip-btn:hover { border-color: var(--border-strong); color: var(--text); }
+.chip-btn.is-active { border-color: var(--accent); color: var(--accent); background: rgba(110, 168, 254, 0.12); }
+.gallery-cat-badge {
+  position: absolute;
+  left: 7px;
+  bottom: 7px;
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(8, 10, 16, 0.82);
+  border: 1px solid var(--border-strong);
+  color: var(--text-dim);
+}
+.gallery-current { top: 7px; left: 7px; }
+.gallery-thumb .gallery-ver { top: 7px; right: 7px; }
+
+/* ---- live map remap panel (3D model tab) ----------------------- */
+.remap-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  padding: 8px 10px;
+  margin: 8px 0;
+}
+.remap-panel > summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-dim);
+  list-style: none;
+}
+.remap-panel > summary::-webkit-details-marker { display: none; }
+.remap-panel > summary::before { content: '▸'; margin-right: 6px; color: var(--accent); }
+.remap-panel[open] > summary::before { content: '▾'; }
+.remap-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 6px 14px;
+  margin-top: 8px;
+}
+.remap-slider { display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--text-dim); }
+.remap-slider span { width: 72px; flex: 0 0 auto; }
+.remap-slider input[type='range'] { flex: 1; min-width: 0; }
+.remap-slider output { width: 34px; text-align: right; font-family: var(--mono); font-size: 10.5px; }
+.remap-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
+.remap-hint { font-size: 10.5px; }
+
+/* ---- PBR acceptance cards -------------------------------------- */
+.pbr-review { display: flex; flex-direction: column; gap: 10px; }
+.pbr-review-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pbr-list { display: flex; flex-direction: column; gap: 10px; }
+.pbr-card {
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--warn);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.pbr-card.is-accepted { border-left-color: var(--success); }
+.pbr-card header { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.pbr-card header strong { font-size: 12.5px; flex: 1; }
+.pbr-note { margin: 0; font-size: 11px; color: var(--text-faint); }
+.pbr-maps {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+.pbr-maps figure { margin: 0; display: flex; flex-direction: column; gap: 2px; }
+.pbr-maps .artifact-img {
+  width: 100%;
+  height: 48px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  object-fit: cover;
+}
+.pbr-maps figcaption {
+  font-size: 8.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+  text-align: center;
+}
