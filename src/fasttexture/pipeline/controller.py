@@ -846,6 +846,16 @@ class RunController:
             if new_pbr != doc.settings.pbr_provider:
                 doc.settings.pbr_provider = new_pbr
                 changed.append("pbr_provider")
+                # Invalidate cached PBR packets so the new provider is actually
+                # used on the next PBR pass (otherwise views keep old packets).
+                if any(v.pbr for v in doc.views):
+                    for v in doc.views:
+                        v.pbr = None
+                    if doc.state in {RunState.PBR, RunState.BAKE, RunState.COVERAGE,
+                                     RunState.PACKAGE, RunState.SHARE, RunState.DONE,
+                                     RunState.VIEWS}:
+                        doc.state = RunState.PBR
+                    changed.append("pbr_recompute")
         if payload.get("seed") is not None:
             doc.settings.seed = int(payload["seed"])
             changed.append("seed")

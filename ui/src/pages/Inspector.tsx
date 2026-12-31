@@ -331,16 +331,20 @@ export default function Inspector({ run }: Props) {
     run.budget && typeof run.budget === 'object' ? run.budget : null;
   const maxCallsNow = budgetObj?.max_paid_calls != null ? String(budgetObj.max_paid_calls) : '';
   const paidCallsNow = budgetObj?.paid_calls;
+  const pbrNow = typeof run.pbr_provider === 'string' ? run.pbr_provider : 'derived';
   const [provider, setProvider] = useState(run.provider ?? 'opencode');
+  const [pbrProvider, setPbrProvider] = useState(pbrNow);
   const [seed, setSeed] = useState(run.seed != null ? String(run.seed) : '');
   const [maxCalls, setMaxCalls] = useState(maxCallsNow);
   useEffect(() => {
     setProvider(run.provider ?? 'opencode');
+    setPbrProvider(pbrNow);
     setSeed(run.seed != null ? String(run.seed) : '');
     setMaxCalls(maxCallsNow);
-  }, [run.provider, run.seed, run.id, maxCallsNow]);
+  }, [run.provider, run.pbr_provider, pbrNow, run.seed, run.id, maxCallsNow]);
   const settingsDirty =
     provider !== (run.provider ?? 'opencode') ||
+    pbrProvider !== pbrNow ||
     seed !== (run.seed != null ? String(run.seed) : '') ||
     maxCalls !== maxCallsNow;
 
@@ -572,6 +576,7 @@ export default function Inspector({ run }: Props) {
               withBusy('settings', () =>
                 saveSettings(run.id, {
                   provider,
+                  pbr_provider: pbrProvider,
                   ...(seed ? { seed: Number.isFinite(Number(seed)) ? Number(seed) : seed } : {}),
                   ...(maxCalls && Number.isFinite(Number(maxCalls))
                     ? { max_paid_calls: Number(maxCalls) }
@@ -596,6 +601,18 @@ export default function Inspector({ run }: Props) {
               {['opencode', 'gemini', 'web', 'demo'].map((p) => (
                 <option key={p} value={p}>{p}</option>
               ))}
+            </select>
+          </div>
+          <div className="field">
+            <label className="field-label" htmlFor="insp-pbr" title="PBR provider for roughness/metallic/AO/height maps. Changing it clears cached PBR packets and returns the run to the PBR stage.">PBR provider</label>
+            <select
+              id="insp-pbr"
+              className="input"
+              value={pbrProvider}
+              onChange={(e) => setPbrProvider(e.target.value)}
+            >
+              <option value="derived">derived — free local heuristics</option>
+              <option value="fal">fal — hosted PATINA (needs FAL_KEY, paid per view)</option>
             </select>
           </div>
           <div className="field">
