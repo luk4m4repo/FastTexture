@@ -16,8 +16,11 @@ from ..core.errors import ValidationError
 from ..core.schemas import RegistrationResult
 
 DEFAULT_PARAMS: dict[str, Any] = {
-    "accept_iou": 0.88,
-    "review_iou": 0.75,
+    # Silhouette lock (see lock_view_to_clay) fixes the outline for accepted
+    # views, so raw-shape thresholds focus on rejecting genuinely wrong poses
+    # rather than minor AI redraw drift.
+    "accept_iou": 0.80,
+    "review_iou": 0.60,
     "max_translate_frac": 0.12,     # of the smaller silhouette dimension
     "min_scale": 0.90,
     "max_scale": 1.11,
