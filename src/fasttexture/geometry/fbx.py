@@ -27,13 +27,25 @@ src, dst = sys.argv[-2], sys.argv[-1]
 bpy.ops.wm.read_factory_settings(use_empty=True)
 ext = src.lower().rsplit(".", 1)[-1]
 if ext == "fbx":
-    bpy.ops.import_fbx(filepath=src)
+    if hasattr(bpy.ops.wm, "fbx_import") and callable(bpy.ops.wm.fbx_import):
+        bpy.ops.wm.fbx_import(filepath=src)
+    else:
+        bpy.ops.import_scene.fbx(filepath=src)
 elif ext in ("glb", "gltf"):
-    bpy.ops.import_scene.gltf(filepath=src)
+    if hasattr(bpy.ops.wm, "gltf_import") and callable(bpy.ops.wm.gltf_import):
+        bpy.ops.wm.gltf_import(filepath=src)
+    else:
+        bpy.ops.import_scene.gltf(filepath=src)
 else:
     raise SystemExit("unsupported: " + ext)
-bpy.ops.export_scene.obj(filepath=dst, path_mode="COPY", use_materials=True,
-                         export_uv=True, export_normals=True)
+if not any(obj.type == "MESH" for obj in bpy.data.objects):
+    raise SystemExit("no mesh objects found in input file (is the FBX empty or corrupted?)")
+if hasattr(bpy.ops.wm, "obj_export") and callable(bpy.ops.wm.obj_export):
+    bpy.ops.wm.obj_export(filepath=dst, export_uv=True, export_normals=True,
+                          export_materials=True, path_mode="COPY")
+else:
+    bpy.ops.export_scene.obj(filepath=dst, path_mode="COPY", use_materials=True,
+                             export_uv=True, export_normals=True)
 """
 
 
