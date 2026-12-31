@@ -25,7 +25,8 @@ function runThumb(run: Run): string | undefined {
     (typeof run.preview_image === 'string' && run.preview_image) ||
     (typeof run.cover_image === 'string' && run.cover_image);
   if (direct) return direct;
-  for (const view of run.views ?? []) {
+  const views = Array.isArray(run.views) ? run.views : [];
+  for (const view of views) {
     const p = view.generated_path ?? view.clay_path;
     if (typeof p === 'string' && p) return p;
   }
@@ -35,6 +36,12 @@ function runThumb(run: Run): string | undefined {
     if (typeof first === 'string') return first;
   }
   return undefined;
+}
+
+function runViewCount(run: Run): number {
+  if (Array.isArray(run.views)) return run.views.length;
+  if (typeof run.views_count === 'number') return run.views_count;
+  return 0;
 }
 
 function RunCard({ run, onOpen }: { run: Run; onOpen: () => void }) {
@@ -68,7 +75,7 @@ function RunCard({ run, onOpen }: { run: Run; onOpen: () => void }) {
         <dl className="run-card-facts">
           <div>
             <dt>Views</dt>
-            <dd>{(run.views ?? []).length}</dd>
+            <dd>{runViewCount(run)}</dd>
           </div>
           <div>
             <dt>Created</dt>

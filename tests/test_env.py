@@ -6,7 +6,14 @@ from pathlib import Path
 from fasttexture.env import load_env
 
 
+def _isolate_home(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv("FASTTEXTURE_WORKSPACE", raising=False)
+
+
 def test_load_env_from_explicit_file(tmp_path: Path, monkeypatch):
+    _isolate_home(tmp_path, monkeypatch)
     for key in ("OPENCODE_API_KEY", "GEMINI_API_KEY", "FAL_KEY", "FASTTEXTURE_GEMINI_MODEL"):
         monkeypatch.delenv(key, raising=False)
     env_file = tmp_path / ".env"
@@ -34,6 +41,7 @@ def test_load_env_from_explicit_file(tmp_path: Path, monkeypatch):
 def test_existing_environment_wins_without_override(tmp_path: Path, monkeypatch):
     import os
 
+    _isolate_home(tmp_path, monkeypatch)
     monkeypatch.setenv("OPENCODE_API_KEY", "from-shell")
     env_file = tmp_path / ".env"
     env_file.write_text("OPENCODE_API_KEY=from-file\n", encoding="utf-8")

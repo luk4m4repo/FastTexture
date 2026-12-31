@@ -86,6 +86,7 @@ export interface Run {
   references?: string[];
   nodes?: RunNode[];
   views?: RunView[];
+  views_count?: number;
   bake_versions?: BakeVersion[];
   latest_preview_glb?: string;
   atlas?: Record<string, string>;

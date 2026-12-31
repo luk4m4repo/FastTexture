@@ -96,7 +96,7 @@ def summarize_doc(doc: Any) -> dict[str, Any]:
         "updated_at": doc.updated_at,
         "next_action": doc.next_action,
         "thumbnail": thumb,
-        "views": len(doc.views),
+        "views_count": len(doc.views),
         "accepted": sum(1 for v in doc.views if v.status.value == "accepted"),
         "budget": {
             "paid_calls": doc.budget.paid_calls,

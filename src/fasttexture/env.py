@@ -59,6 +59,7 @@ def load_env(*, override: bool = False) -> list[Path]:
     environment variables win by default. Returns the files that were read.
     """
     loaded: list[Path] = []
+    assigned: set[str] = set()
     for path in env_file_candidates():
         try:
             if not path.is_file():
@@ -74,12 +75,17 @@ def load_env(*, override: bool = False) -> list[Path]:
                 line = line[7:].lstrip()
             key, val = line.split("=", 1)
             key = key.strip()
-            if key not in _ENV_KEYS:
+            if key not in _ENV_KEYS or key in assigned:
                 continue
             val = val.strip()
             if len(val) >= 2 and val[0] == val[-1] and val[0] in {'"', "'"}:
                 val = val[1:-1]
             if override or key not in os.environ:
                 os.environ[key] = val
+                assigned.add(key)
+            elif key in os.environ:
+                # A pre-existing process variable wins; lower-precedence files
+                # must not override it, even when override=True.
+                assigned.add(key)
         loaded.append(path.resolve())
     return loaded
