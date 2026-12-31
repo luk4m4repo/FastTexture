@@ -10,7 +10,7 @@ import numpy as np
 
 from .mesh import Mesh
 
-MAX_TESTS = 80_000_000     # ray × triangle intersection budget
+MAX_TESTS = 16_000_000     # ray × triangle intersection budget (keeps prep interactive)
 SUBSET = 2500              # vertices to sample on large meshes
 
 
