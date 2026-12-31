@@ -1078,6 +1078,41 @@ select.input {
   box-shadow: 0 0 0 2px rgba(110, 168, 254, 0.45), 0 8px 22px rgba(0, 0, 0, 0.4);
 }
 .ft-node.is-stale { border-style: dashed; }
+.ft-node:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* hover/focus explanation tooltip on every stage node */
+.ft-tip {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 9px);
+  width: 232px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #0a0e17;
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-3px);
+  transition: opacity 0.12s ease, transform 0.12s ease, visibility 0.12s;
+  pointer-events: none;
+  z-index: 60;
+  white-space: normal;
+}
+.ft-tip strong { color: var(--text); font-size: 12px; font-weight: 650; }
+.ft-node:hover .ft-tip,
+.ft-node:focus-within .ft-tip,
+.ft-node:focus .ft-tip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
 
 .ft-node-head { display: flex; align-items: center; gap: 8px; }
 .ft-glyph {
@@ -2146,4 +2181,42 @@ select.input {
   font-size: 11px;
   color: var(--text-faint);
   white-space: nowrap;
+}
+
+/* ---- workflow explanations ------------------------------------- */
+.insp-help {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+.insp-help strong { color: var(--text-dim); font-weight: 650; }
+.node-detail-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+.view-reg-note {
+  margin: -4px 0 0;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-family: var(--mono);
+}
+.view-overlay { margin: 0; }
+.view-overlay .artifact-img {
+  width: 100%;
+  height: 120px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  object-fit: contain;
+  background: var(--bg-2);
+}
+.view-overlay figcaption {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--text-faint);
+  text-align: center;
+  margin-top: 3px;
 }

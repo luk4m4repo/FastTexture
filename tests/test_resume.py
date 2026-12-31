@@ -78,10 +78,8 @@ def test_crash_mid_pbr_resumes_at_unfinished_view(workspace: Path, sample_assets
     monkeypatch.setattr(pbr_stage, "get_pbr_provider",
                         lambda name: crashing if name == "fal" else _derived())
 
-    # view 1 completes
-    res = ctrl.action("next")
-    assert view1 in res["message"]
-    # view 2 crashes the process
+    # one Next batches through the accepted views: view 1 completes, then
+    # view 2 crashes the process; finished work must already be persisted
     with pytest.raises(RuntimeError):
         ctrl.action("next")
 

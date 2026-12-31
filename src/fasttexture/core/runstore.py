@@ -274,21 +274,24 @@ def derive_next_action(doc: RunDoc) -> str:
     if s == RunState.STYLE_DRAFT:
         if doc.settings.provider.value == "web_manual":
             return "Manual web mode: fill the job folders under web_jobs/ then `fasttexture import-web`."
-        return "Run `fasttexture next` to generate the style sheet and two draft views."
+        if not doc.style_sheet:
+            return "Next: generate the style look sheet — 1 image (look reference for every view)."
+        return ("Style look sheet ready — Next generates all views in one run "
+                "(one paid image per view; review and Retry any view afterwards).")
     if s == RunState.NEEDS_STYLE_REVIEW:
-        return "Review the draft views; edit art_direction.md if needed, then approve the style (action: approve_style)."
+        return "Review the look sheet; edit art_direction.md if needed, then approve the style (action: approve_style)."
     if s == RunState.VIEWS:
-        pending = [v for v in doc.views if v.status in {ViewStatus.PENDING, ViewStatus.STALE, ViewStatus.NEEDS_REVIEW}]
-        if any(v.status == ViewStatus.NEEDS_REVIEW for v in pending):
-            return "One or more views need review — accept_view or reject_view, then continue."
-        if not pending:
-            return "All views resolved — run `fasttexture next` to move to PBR."
-        if doc.settings.provider.value == "web_manual":
-            return "Manual web mode: complete pending web_jobs, then import-web, then next."
-        return f"Run `fasttexture next` to generate the next view ({pending[0].name})."
+        pending = [v for v in doc.views if v.status in {ViewStatus.PENDING, ViewStatus.STALE, ViewStatus.FAILED}]
+        if pending:
+            if doc.settings.provider.value == "web_manual":
+                return f"Manual web mode: complete pending web_jobs ({len(pending)} view(s) left), then import-web, then next."
+            return (f"Next generates all {len(pending)} remaining view(s) in one batch — "
+                    "review the set afterwards and Retry any you dislike.")
+        return ("All views generated — review the set, Retry/Reject any view you want to redo, "
+                "then Next runs PBR for accepted views.")
     if s == RunState.PBR:
         left = [v.name for v in doc.views if v.status == ViewStatus.ACCEPTED and not v.pbr]
-        return f"Run `fasttexture next` to derive/PBR the next accepted view ({left[0] if left else '…'})."
+        return f"Next: compute PBR maps for {len(left)} accepted view(s) ({doc.settings.pbr_provider.value})."
     if s == RunState.BAKE:
         return "Run `fasttexture next` (or `fasttexture bake`) to bake the UV atlas — free, repeatable."
     if s == RunState.COVERAGE:

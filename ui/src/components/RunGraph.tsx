@@ -22,6 +22,7 @@ import {
   buildEdges,
   buildGraph,
   focusNodeId,
+  nodeInfo,
   socketColor,
   type BuiltGraph,
   type NodeDef,
@@ -86,12 +87,19 @@ function FtNode({ data, selected }: NodeProps) {
 
   const inputs = def.inputs;
   const outputs = def.outputs;
+  const info = nodeInfo(def);
 
   return (
     <div
       className={`ft-node st-${status} ${isSel ? 'is-selected' : ''} ${stale ? 'is-stale' : ''}`}
       style={{ ['--ring' as string]: ring }}
+      tabIndex={0}
+      aria-label={`${label}: ${info.hint}`}
     >
+      <div className="ft-tip" role="tooltip">
+        <strong>{label}</strong>
+        <span>{info.hint}</span>
+      </div>
       {/* typed sockets */}
       {def.dir === 'ltr' ? (
         <>

@@ -46,7 +46,9 @@ def camera_set(mesh: Mesh, count: int = 10) -> list[dict[str, Any]]:
     rel = mesh.verts - center
 
     # Shared half extent: max projected extent over every camera, plus margin.
-    half = 1.0
+    # Must not be floored at 1.0: meshes modelled in metres (or centimetres)
+    # would otherwise occupy only a few pixels of the 512px clay view.
+    half = 0.0
     for _, eye, up in specs:
         eye_v = np.asarray(eye, np.float64)
         eye_v /= np.linalg.norm(eye_v)
@@ -56,7 +58,8 @@ def camera_set(mesh: Mesh, count: int = 10) -> list[dict[str, Any]]:
         cam_up = np.cross(right, eye_v)
         px = np.abs(rel @ right)
         py = np.abs(rel @ cam_up)
-        half = max(half, float(max(px.max(), py.max())) * 1.06)
+        half = max(half, float(max(px.max(), py.max())))
+    half = max(half, 1e-6) * 1.06
 
     cameras = []
     for name, eye, up in specs:

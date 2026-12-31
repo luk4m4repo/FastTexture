@@ -384,4 +384,80 @@ export function socketColor(type: string): string {
   return SOCKET_COLORS[norm(type)] ?? SOCKET_COLORS.data;
 }
 
+/** Human explanations shown as hover tooltips and in the stage inspector. */
+export const NODE_INFO: Record<string, { hint: string; detail: string }> = {
+  intake: {
+    hint: 'Registers the mesh + reference images in the run folder.',
+    detail:
+      'Your mesh (OBJ / GLB / FBX) and optional reference images are copied into an immutable run folder. Nothing is generated yet — Next validates them. Free.',
+  },
+  art_direction: {
+    hint: 'Text brief + reference images that steer the look.',
+    detail:
+      'The art direction text and reference images are attached to every image prompt (style look sheet and each view). Edit them before generating to change palette, materials, wear and markings.',
+  },
+  geometry_prep: {
+    hint: 'Loads the mesh, builds cameras, clay guides and 3D preview (free).',
+    detail:
+      'Reads the mesh (converting FBX via Blender when needed), computes normals/UVs, plans 6–10 shared-scale orthographic cameras, renders clay + material-ID guides, computes vertex AO and writes the clay 3D preview. Free and fully local.',
+  },
+  coverage_plan: {
+    hint: 'Tracks which parts of the mesh the planned views cover.',
+    detail:
+      'Estimates what fraction of the surface each camera sees. After baking, gaps are reported here and can trigger repair views. Informational until Coverage Repair.',
+  },
+  style_draft: {
+    hint: 'Generates a look-reference sheet (palette, materials, wear).',
+    detail:
+      'One look sheet defining palette, materials and wear — not final textures. It is attached to every view prompt only as a visual reference so the separate views stay consistent. Check it first; the full view set is generated next.',
+  },
+  sequential_views: {
+    hint: 'Generates every view from its clay guide + look sheet; retry any one.',
+    detail:
+      'Each view is generated from its clay render, the look sheet and the best overlapping accepted view. Next generates the whole set in one action. Use Retry on any view to regenerate just that one, or Reject to exclude it from baking.',
+  },
+  registration: {
+    hint: 'Checks each generated view against its clay silhouette (IoU).',
+    detail:
+      'For every view the generated silhouette is normalized and compared with the clay guide mask. Overlap (IoU) decides accepted / review / rejected; the overlay image shows the comparison. This is a geometric sanity check before PBR, not a texture.',
+  },
+  pbr: {
+    hint: 'Derives BaseColor / Roughness / Metallic / Normal / AO per view.',
+    detail:
+      'Builds a per-view material packet from the accepted image plus geometry priors. Derived = free local heuristics; fal PATINA = optional cloud PBR. These packets feed the bake.',
+  },
+  geometry_maps: {
+    hint: 'Geometry-derived maps: normal, AO, curvature.',
+    detail:
+      'Surface maps computed from the mesh geometry and clay guides. They combine with the view projections to fill areas no generated view covers cleanly.',
+  },
+  surface_bake: {
+    hint: 'Projects the accepted views onto the UV atlas (free, repeatable).',
+    detail:
+      'Transfers the accepted view images onto the mesh UV layout to produce the final texture set (BaseColor, Roughness, Metallic, Normal, AO). Free and safe to re-run any time.',
+  },
+  coverage_repair: {
+    hint: 'Reports projection gaps; may schedule extra repair views.',
+    detail:
+      'Measures how much of the UV atlas received real projected data. Below the threshold it can propose extra camera views (repair) or accept extrapolated fill. Shown as a heatmap and percentage.',
+  },
+  package: {
+    hint: 'Writes manifest, textures folder, contact sheet + textured preview.glb.',
+    detail:
+      'Bundles the final maps, the textured 3D preview, a contact sheet and manifest.md describing the run, providers and budget.',
+  },
+  share: {
+    hint: 'Exports a read-only static HTML report with the 3D model.',
+    detail:
+      'Writes a self-contained share/ folder (index.html + model + textures) you can open locally or host. It is sanitized and contains no API keys.',
+  },
+};
+
+export function nodeInfo(def: { id: string; hint?: string }): { hint: string; detail: string } {
+  const info = NODE_INFO[def.id];
+  if (info) return info;
+  const hint = def.hint ?? '';
+  return { hint, detail: hint };
+}
+
 export { NODE_W, COL_W, ROW1_Y, ROW2_Y };

@@ -4,7 +4,7 @@ import ActionButton from '../components/ActionButton';
 import ArtifactImage from '../components/ArtifactImage';
 import EmptyState from '../components/EmptyState';
 import StatusBadge from '../components/StatusBadge';
-import { PIPELINE, downstreamOf } from '../graph/topology';
+import { PIPELINE, downstreamOf, nodeInfo } from '../graph/topology';
 import { useStore } from '../store';
 import type { Run, RunNode, RunView } from '../types';
 import {
@@ -119,6 +119,25 @@ function ViewCard({
 
   const locked = view.locked === true;
   const status = view.status ?? 'pending';
+  const reg =
+    view.registration && typeof view.registration === 'object'
+      ? (view.registration as Record<string, unknown>)
+      : null;
+  const regDecision =
+    reg && typeof reg.decision === 'string'
+      ? reg.decision
+      : typeof view.registration === 'string'
+        ? view.registration
+        : null;
+  const regIou = reg && typeof reg.iou === 'number' ? reg.iou : null;
+  const regReason = reg && typeof reg.reason === 'string' ? reg.reason : '';
+  const regConfidence =
+    reg && typeof reg.confidence === 'number'
+      ? reg.confidence
+      : typeof view.confidence === 'number'
+        ? view.confidence
+        : null;
+  const regOverlay = reg && typeof reg.overlay === 'string' ? reg.overlay : null;
 
   function setNoteValue(value: string) {
     setNote(value);
@@ -168,16 +187,36 @@ function ViewCard({
         </figure>
       </div>
 
-      <dl className="view-facts">
+      <dl
+        className="view-facts"
+        title="Registration compares the generated image's silhouette with the clay guide mask. IoU is their overlap (1 = identical shape). accept = usable, needs_review = borderline, reject = too far off to bake."
+      >
         <div>
           <dt>registration</dt>
-          <dd>{view.registration != null ? String(view.registration) : '—'}</dd>
+          <dd>
+            {regDecision ?? '—'}
+            {regIou != null && <span className="muted"> · IoU {regIou.toFixed(3)}</span>}
+          </dd>
         </div>
         <div>
           <dt>confidence</dt>
-          <dd>{fmtPercent(view.confidence) ?? '—'}</dd>
+          <dd>{fmtPercent(regConfidence) ?? '—'}</dd>
         </div>
       </dl>
+
+      {regReason && <p className="view-reg-note">↳ {regReason}</p>}
+
+      {regOverlay && (
+        <figure className="view-overlay" title="Registration overlay: compares the generated silhouette with the clay guide mask.">
+          <ArtifactImage
+            runId={run.id}
+            path={regOverlay}
+            alt={`Registration overlay for ${view.name ?? view.id}`}
+            fallbackText="no overlay"
+          />
+          <figcaption>registration overlay</figcaption>
+        </figure>
+      )}
 
       {view.prompt && (
         <p className="view-prompt" title={view.prompt}>
@@ -203,6 +242,7 @@ function ViewCard({
           variant="success"
           busy={busy.accept}
           disabled={locked}
+          title="Include this view in PBR and the final baked texture."
           onClick={() => act('accept', { action: 'accept_view' }, 'View accepted.')}
         >
           Accept
@@ -212,6 +252,7 @@ function ViewCard({
           variant="danger"
           busy={busy.reject}
           disabled={locked}
+          title="Exclude this view from PBR and baking (keep the file, just don't use it)."
           onClick={() => act('reject', { action: 'reject_view' }, 'View rejected.')}
         >
           Reject
@@ -219,6 +260,7 @@ function ViewCard({
         <ActionButton
           size="sm"
           busy={busy.lock}
+          title="Lock protects this view from being overwritten by Retry."
           onClick={() =>
             act('lock', { action: 'lock', locked: !locked }, locked ? 'View unlocked.' : 'View locked.')
           }
@@ -228,6 +270,7 @@ function ViewCard({
         <ActionButton
           size="sm"
           busy={busy.retry}
+          title="Regenerate only this view (one new image call). Its PBR and the final bake become stale."
           onClick={() => act('retry', { action: 'retry' }, 'Retry queued for this view.')}
         >
           Retry
@@ -321,6 +364,12 @@ export default function Inspector({ run }: Props) {
   const doAction = (key: string, body: Record<string, unknown>, msg?: string) =>
     withBusy(key, () => runAction(run.id, body, { successMessage: msg }));
 
+  const stage = String(run.status ?? '').toLowerCase();
+  const canBake = ['bake', 'coverage', 'package', 'share', 'done'].includes(stage);
+  const canPackage = ['package', 'share', 'done'].includes(stage);
+  const canShare = ['share', 'done'].includes(stage);
+  const showApprove = stage === 'needs_review';
+
   return (
     <div className="inspector" aria-label="Run inspector">
       {/* ---- primary action ---------------------------------------- */}
@@ -336,24 +385,40 @@ export default function Inspector({ run }: Props) {
             size="lg"
             busy={busy.next}
             disabled={!run.next_action}
+            title="Run the next pipeline step (see the description above). Long steps stream progress in the live bar and Logs tab."
             onClick={() => doAction('next', { action: 'next' }, 'Step advanced.')}
           >
             ▶ {nextLabel}
           </ActionButton>
         </div>
+        <p className="insp-help">
+          The flow runs top to bottom: geometry → look sheet → all views → PBR → bake →
+          package → share. <strong>Next</strong> runs the active step. After all views are
+          generated, use each view&apos;s <strong>Retry</strong> to redo only the ones you
+          dislike, then continue.
+        </p>
         <div className="insp-stage-actions">
-          <ActionButton
-            size="sm"
-            busy={busy.approve}
-            onClick={() =>
-              doAction('approve', { action: 'approve_style' }, 'Style approved.')
-            }
-          >
-            Approve style
-          </ActionButton>
+          {showApprove && (
+            <ActionButton
+              size="sm"
+              busy={busy.approve}
+              title="Confirm the look sheet and continue to view generation."
+              onClick={() =>
+                doAction('approve', { action: 'approve_style' }, 'Style approved.')
+              }
+            >
+              Approve style
+            </ActionButton>
+          )}
           <ActionButton
             size="sm"
             busy={busy.bake}
+            disabled={!canBake}
+            title={
+              canBake
+                ? 'Project the accepted views onto the UV atlas and write the final texture maps. Free and repeatable.'
+                : 'Bake becomes available after PBR (or run Next through the pipeline until Surface Bake).'
+            }
             onClick={() => doAction('bake', { action: 'bake' }, 'Bake started.')}
           >
             Bake
@@ -361,6 +426,12 @@ export default function Inspector({ run }: Props) {
           <ActionButton
             size="sm"
             busy={busy.package}
+            disabled={!canPackage}
+            title={
+              canPackage
+                ? 'Rebuild the deliverable: manifest.md, textures folder, contact sheet and textured preview.glb.'
+                : 'Package becomes available after the bake + coverage check (or run Next).'
+            }
             onClick={() =>
               doAction('package', { action: 'package' }, 'Packaging started.')
             }
@@ -370,6 +441,12 @@ export default function Inspector({ run }: Props) {
           <ActionButton
             size="sm"
             busy={busy.share}
+            disabled={!canShare}
+            title={
+              canShare
+                ? 'Export the read-only static HTML report (share/) with the 3D model and textures.'
+                : 'Share becomes available after packaging (or run Next).'
+            }
             onClick={() => doAction('share', { action: 'share' }, 'Share folder ready.')}
           >
             Share
@@ -378,7 +455,7 @@ export default function Inspector({ run }: Props) {
             size="sm"
             variant="ghost"
             onClick={() => navigate('/queue')}
-            title="Open the manual web queue"
+            title="Open the manual Gemini-web fallback queue — used only when the API provider fails, with no paid calls."
           >
             Web queue
           </ActionButton>
@@ -506,6 +583,8 @@ export default function Inspector({ run }: Props) {
               </div>
             </div>
 
+            {slot && <p className="node-detail-desc">{nodeInfo(slot).detail}</p>}
+
             {node?.error && (
               <p className="node-error" role="alert">
                 {String(node.error)}
@@ -626,17 +705,26 @@ export default function Inspector({ run }: Props) {
             hint="Sequential views appear here once that stage runs."
           />
         ) : (
-          <div className="view-list">
-            {views.map((v) => (
-              <ViewCard
-                key={v.id}
-                run={run}
-                view={v}
-                selected={selectedViewId === v.id}
-                onSelect={() => selectView(selectedViewId === v.id ? null : v.id)}
-              />
-            ))}
-          </div>
+          <>
+            <p className="insp-help">
+              One image per camera, generated from its clay guide + look sheet. In the
+              Views tab, compare each generated image with its clay reference;{' '}
+              <strong>Retry</strong> regenerates only that view, <strong>Reject</strong>{' '}
+              excludes it from baking. <strong>Registration</strong> is the silhouette
+              check (IoU) between the generated image and the clay guide — not a texture.
+            </p>
+            <div className="view-list">
+              {views.map((v) => (
+                <ViewCard
+                  key={v.id}
+                  run={run}
+                  view={v}
+                  selected={selectedViewId === v.id}
+                  onSelect={() => selectView(selectedViewId === v.id ? null : v.id)}
+                />
+              ))}
+            </div>
+          </>
         )}
       </Section>
 

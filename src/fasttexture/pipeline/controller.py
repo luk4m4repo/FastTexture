@@ -342,51 +342,24 @@ class RunController:
 
     # ---- style draft ---------------------------------------------------- #
     def _style_unit(self, doc: RunDoc) -> str:
-        # 1) register any drafts that already came back (e.g. imported web jobs)
-        node = doc.node("style_draft")
-        drafts: list[str] = list((node.params.get("draft_views") if node else []) or [])
-        if not drafts:
-            drafts = self._choose_draft_views(doc)
-            if node:
-                node.params["draft_views"] = drafts
-        for name in drafts:
-            v = doc.view(name)
-            if v and v.generated and v.status == ViewStatus.GENERATED:
-                self._register(doc, v)
+        """Generate the style look sheet, then hand over to full view generation.
 
-        pending_jobs = [d for d in drafts if self._has_pending_job(doc, d)]
-        if pending_jobs:
-            return f"waiting for manual web job(s): {', '.join(pending_jobs)} — import-web when saved"
-
-        # 2) style sheet
+        The style sheet is a *look reference* (palette / materials / wear)
+        attached to every view prompt — not a separate approval gate.  Once
+        it exists, the next step generates every view at once so the operator
+        can review the whole set and selectively retry what they dislike.
+        """
+        # 1) style look sheet
         if not doc.style_sheet or not (self.dir / doc.style_sheet).exists():
             return self._gen_style_sheet(doc)
 
-        # 3) one draft view per call
-        for name in drafts:
-            v = doc.view(name)
-            if v is None:
-                continue
-            if v.status in {ViewStatus.ACCEPTED, ViewStatus.REJECTED, ViewStatus.NEEDS_REVIEW}:
-                continue
-            if v.generated and v.status == ViewStatus.GENERATED:
-                self._register(doc, v)
-                continue
-            if v.status in {ViewStatus.PENDING, ViewStatus.STALE, ViewStatus.FAILED,
-                            ViewStatus.GENERATING}:
-                return self._gen_view(doc, v, role="draft")
-
-        # 4) drafts resolved → operator gate (or auto-approve)
-        states = {doc.view(d).status for d in drafts if doc.view(d)}
-        if any(s in {ViewStatus.PENDING, ViewStatus.GENERATING, ViewStatus.GENERATED} for s in states):
-            return "draft views still in progress"
-        if any(s == ViewStatus.NEEDS_REVIEW for s in states) and not doc.settings.auto_approve:
-            doc.state = RunState.NEEDS_STYLE_REVIEW
-            return "draft views registered — review them and approve the style"
-        if doc.settings.auto_approve or not doc.settings.style_review:
-            return self._approve_style(doc)
-        doc.state = RunState.NEEDS_STYLE_REVIEW
-        return "style draft complete — operator approval required (action: approve_style)"
+        # 2) look sheet done → generate all views in one batch
+        if not doc.style_approved:
+            doc.style_approved = True
+            self.store.clear_stale(doc, ["style_draft"])
+            doc.state = RunState.VIEWS
+            self.store.log(doc, "style look sheet ready — generating all views")
+        return self._views_unit(doc)
 
     def _gen_style_sheet(self, doc: RunDoc) -> str:
         self.store.log(doc, f"Requesting style sheet from {doc.settings.provider.value}…")
@@ -427,27 +400,55 @@ class RunController:
 
     # ---- views ---------------------------------------------------------- #
     def _views_unit(self, doc: RunDoc) -> str:
+        """Generate every pending view in one action, then pause for review.
+
+        The whole set is produced first so the operator can look at all views
+        together and selectively Retry / Reject / Accept any of them.  A
+        second Next moves the accepted set on to PBR.
+        """
         # register anything that arrived (imports, crashes)
         for v in doc.views:
             if v.generated and v.status in {ViewStatus.GENERATED, ViewStatus.GENERATING}:
                 self._register(doc, v)
 
-        waiting = [v.name for v in doc.views if v.status == ViewStatus.NEEDS_REVIEW]
-        if waiting:
-            return (f"view(s) need review: {', '.join(waiting)} — "
-                    "accept_view / reject_view, then continue")
-
-        pending = [v for v in doc.views
-                   if v.status in {ViewStatus.PENDING, ViewStatus.STALE,
-                                   ViewStatus.FAILED, ViewStatus.GENERATING}]
-        if pending:
+        generated_names: list[str] = []
+        while True:
+            pending = [v for v in doc.views
+                       if v.status in {ViewStatus.PENDING, ViewStatus.STALE,
+                                       ViewStatus.FAILED, ViewStatus.GENERATING}]
+            if not pending:
+                break
             target = self._choose_next_view(doc, pending)
-            return self._gen_view(doc, target, role="view")
+            msg = self._gen_view(doc, target, role="view")
+            if target.status == ViewStatus.PENDING:
+                # manual web fallback: one job folder at a time, stop the batch
+                return msg
+            generated_names.append(target.name)
+
+        # Registration's "needs_review" band is informational once the whole
+        # set exists: keep the view usable and let the operator override with
+        # Reject / Retry instead of approving every single view.
+        soft_review = [v for v in doc.views if v.status == ViewStatus.NEEDS_REVIEW]
+        for v in soft_review:
+            v.status = ViewStatus.ACCEPTED
+            v.note = "accepted in review band — reject or retry to override"
+            iou = v.registration.iou if v.registration else 0.0
+            self.store.log(doc, f"registration {v.name}: accepted in review band (IoU {iou:.3f})")
 
         accepted = [v for v in doc.views if v.status == ViewStatus.ACCEPTED]
+        rejected = [v.name for v in doc.views if v.status == ViewStatus.REJECTED]
+
+        if generated_names:
+            # Pause here: the whole set is now visible for review.
+            msg = (f"generated {len(generated_names)} view(s): {', '.join(generated_names)} — "
+                   f"{len(accepted)} accepted"
+                   + (f", {len(rejected)} rejected ({', '.join(rejected)})" if rejected else "")
+                   + ". Review and Retry/Reject any view you dislike; Next runs PBR")
+            self.store.log(doc, msg)
+            return msg
+
         if not accepted:
             raise ValidationError("no accepted views — retry rejected views or fix registration")
-        rejected = [v.name for v in doc.views if v.status == ViewStatus.REJECTED]
         msg = f"all views resolved ({len(accepted)} accepted" + (
             f", {len(rejected)} rejected" if rejected else "") + ") — moving to PBR"
         doc.state = RunState.PBR
@@ -552,30 +553,44 @@ class RunController:
 
     # ---- PBR ------------------------------------------------------------- #
     def _pbr_unit(self, doc: RunDoc) -> str:
-        target = next((v for v in doc.views
-                       if v.status == ViewStatus.ACCEPTED and v.generated and not v.pbr
-                       and not (v.note or "").startswith("pbr_failed")), None)
-        if target is None:
-            done = sum(1 for v in doc.views if v.pbr)
-            doc.state = RunState.BAKE
-            return f"PBR complete for {done} view(s) — ready to bake (free)"
-        if doc.settings.pbr_provider == PBRProviderName.FAL:
-            budgets.check(doc, paid=True)
-        self.store.log(doc, f"Computing PBR for {target.name} via "
-                            f"{doc.settings.pbr_provider.value}…")
-        try:
-            rec = run_pbr_for_view(self.store, doc, target)
-        except (ProviderError, ValidationError) as exc:
-            # per-channel fallback already applied inside pbr_stage; only a
-            # total failure lands here — keep the run alive and skip ahead
-            self.store.add_error(doc, stage=f"pbr:{target.name}", message=str(exc.message),
-                                 provider=doc.settings.pbr_provider.value,
-                                 fallback="derived-unavailable")
-            target.note = "pbr_failed"
-            return (f"PBR failed for {target.name} — run skipped it; "
-                    "check errors and retry the view if needed")
-        note = " (fallback used)" if rec.fallback_used else ""
-        return f"PBR for {target.name} done via {rec.provider}{note} — next view or bake"
+        processed: list[str] = []
+        failed: list[str] = []
+        while True:
+            target = next((v for v in doc.views
+                           if v.status == ViewStatus.ACCEPTED and v.generated and not v.pbr
+                           and not (v.note or "").startswith("pbr_failed")), None)
+            if target is None:
+                break
+            if doc.settings.pbr_provider == PBRProviderName.FAL:
+                budgets.check(doc, paid=True)
+            self.store.log(doc, f"Computing PBR for {target.name} via "
+                                f"{doc.settings.pbr_provider.value}…")
+            try:
+                rec = run_pbr_for_view(self.store, doc, target)
+            except (ProviderError, ValidationError) as exc:
+                # per-channel fallback already applied inside pbr_stage; only a
+                # total failure lands here — keep the run alive and skip ahead
+                self.store.add_error(doc, stage=f"pbr:{target.name}", message=str(exc.message),
+                                     provider=doc.settings.pbr_provider.value,
+                                     fallback="derived-unavailable")
+                target.note = "pbr_failed"
+                failed.append(target.name)
+                continue
+            processed.append(target.name)
+            note = " (fallback used)" if rec.fallback_used else ""
+            self.store.log(doc, f"PBR for {target.name} done via {rec.provider}{note}")
+
+        done = sum(1 for v in doc.views if v.pbr)
+        if failed and doc.settings.pbr_provider == PBRProviderName.FAL:
+            # Do not batch through paid failures blindly; let the user inspect.
+            return (f"PBR done for {done} view(s); failed: {', '.join(failed)} — "
+                    "check errors, then next to continue")
+        doc.state = RunState.BAKE
+        msg = (f"PBR complete for {done} view(s)"
+               + (f" (fallbacks/failed: {', '.join(failed)})" if failed else "")
+               + " — ready to bake (free)")
+        self.store.log(doc, msg)
+        return msg
 
     # ---- coverage -------------------------------------------------------- #
     def _coverage_unit(self, doc: RunDoc) -> str:
@@ -686,18 +701,11 @@ class RunController:
     def _approve_style(self, doc: RunDoc) -> str:
         if doc.state not in {RunState.NEEDS_STYLE_REVIEW, RunState.STYLE_DRAFT}:
             raise StateError(f"cannot approve style in state {doc.state.value!r}")
-        drafts = _draft_names(doc)
-        if drafts:
-            unresolved = [n for n in drafts
-                          if doc.view(n) is None
-                          or doc.view(n).status not in {ViewStatus.ACCEPTED, ViewStatus.REJECTED}]
-            if unresolved:
-                raise StateError(f"draft view(s) not resolved yet: {', '.join(unresolved)}")
         doc.style_approved = True
         self.store.clear_stale(doc, ["style_draft"])
         doc.state = RunState.VIEWS
-        self.store.log(doc, "style approved — view production")
-        return "style approved — generating remaining views"
+        self.store.log(doc, "style look approved — generating all views")
+        return "style look approved — generating all views"
 
     def _set_lock(self, doc: RunDoc, view: str | None, locked: bool) -> str:
         if not view:
