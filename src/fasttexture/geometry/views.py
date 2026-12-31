@@ -134,6 +134,13 @@ def prepare_geometry(store, doc: RunDoc) -> dict[str, Any]:
 
     mesh_hash = file_hash(geo / "mesh_packet.npz")
 
+    # Early clay GLB so the workbench 3D tab shows the mesh before baking.
+    try:
+        note("Geometry: writing clay mesh preview (GLB)…")
+        _write_clay_preview(run_root, doc.asset.name)
+    except Exception as exc:  # preview is best-effort
+        store.log(doc, f"geometry mesh preview skipped: {exc}", level="warning")
+
     cams = cameras_mod.camera_set(mesh, doc.settings.views)
     cameras_mod.save_cameras(geo / "cameras.json", cams, doc.settings.clay_resolution)
 
@@ -198,6 +205,29 @@ def prepare_geometry(store, doc: RunDoc) -> dict[str, Any]:
         "faces_unseen": unseen_faces,
         "materials": list(mesh.materials),
     }
+
+
+def _write_clay_preview(run_root: Path, name: str) -> str:
+    """Write ``preview/mesh.glb`` — an untextured clay-coloured mesh preview."""
+    import io
+
+    from .glb import glb_from_mesh_packet
+
+    base = io.BytesIO()
+    Image.new("RGB", (2, 2), (196, 203, 214)).save(base, format="PNG")
+    mr = io.BytesIO()
+    # glTF metallic-roughness: G = roughness (0.92), B = metallic (0.0)
+    Image.new("RGB", (2, 2), (255, 236, 0)).save(mr, format="PNG")
+    out = run_root / "preview" / "mesh.glb"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    glb_from_mesh_packet(
+        run_root / "geometry" / "mesh_packet.npz",
+        out,
+        base_color_png=base.getvalue(),
+        metallic_roughness_png=mr.getvalue(),
+        name=name or "mesh",
+    )
+    return "preview/mesh.glb"
 
 
 def _write_turnaround(run_root: Path, cams: list[dict[str, Any]], res: int) -> None:

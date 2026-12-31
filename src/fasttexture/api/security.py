@@ -155,6 +155,11 @@ def serialize_run_doc(doc: Any, run_root: Path) -> dict[str, Any]:
     data["atlas"] = dict(latest.maps) if latest else {}
     if latest and not data.get("latest_preview_glb"):
         data["latest_preview_glb"] = latest.preview_glb
+    if not data.get("latest_preview_glb"):
+        # Early clay mesh preview written during geometry prep.
+        mesh_preview = run_root / "preview" / "mesh.glb"
+        if mesh_preview.is_file():
+            data["latest_preview_glb"] = "preview/mesh.glb"
 
     coverage = (doc.coverage.model_dump(mode="json") if doc.coverage else {})
     if doc.coverage:

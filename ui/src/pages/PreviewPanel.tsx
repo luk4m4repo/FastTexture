@@ -665,9 +665,9 @@ function ModelTab({ run }: { run: Run }) {
         envIntensity={env}
         envRotation={rot}
         resetKey={reset}
-        label="Textured model preview"
-        emptyTitle="No GLB preview yet"
-        emptyHint="The preview model appears when the PBR or bake stage produces one."
+        label="3D model preview"
+        emptyTitle="No 3D preview yet"
+        emptyHint="The clay mesh appears after Geometry / View Prep; the textured GLB replaces it after PBR or bake."
       />
     </div>
   );
