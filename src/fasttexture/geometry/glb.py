@@ -159,7 +159,10 @@ def glb_from_mesh_packet(
     data = np.load(mesh_packet, allow_pickle=True)
     verts = data["verts"].astype(np.float32)
     norms = data["norms"].astype(np.float32)
-    uvs = data["uvs"].astype(np.float32)
+    # Mesh/OBJ UVs use a bottom-left origin; glTF textures use top-left, so V
+    # must be flipped (the baked atlas is stored top-left like the PNG).
+    uvs = data["uvs"].astype(np.float32).copy()
+    uvs[:, 1] = 1.0 - uvs[:, 1]
     tris = data["tris"].astype(np.uint32).reshape(-1)
     write_glb(
         out_path,

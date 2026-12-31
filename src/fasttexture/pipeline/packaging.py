@@ -208,30 +208,36 @@ def _preview_glb(run_root: Path, doc: RunDoc, bake: Any, pkg: Path) -> str | Non
     else:
         mr_png = base_png
 
-    # prefer trimesh when installed; otherwise the minimal built-in writer
-    try:
-        import trimesh  # type: ignore
+    # Use the built-in writer: it keeps vertex NORMAL + TEXCOORD_0, flips V
+    # for glTF's top-left origin and embeds all PBR maps consistently.
+    from ..geometry.glb import glb_from_mesh_packet
 
-        _export_with_trimesh(trimesh, packet, base_png, mr_png,
-                             normal_p.read_bytes() if normal_p.exists() else None,
-                             ao_p.read_bytes() if ao_p.exists() else None, out)
-    except Exception:
-        from ..geometry.glb import glb_from_mesh_packet
-
-        glb_from_mesh_packet(
-            packet, out,
-            base_color_png=base_png,
-            metallic_roughness_png=mr_png,
-            normal_png=normal_p.read_bytes() if normal_p.exists() else None,
-            occlusion_png=ao_p.read_bytes() if ao_p.exists() else None,
-            name=doc.asset.name,
-        )
+    glb_from_mesh_packet(
+        packet, out,
+        base_color_png=base_png,
+        metallic_roughness_png=mr_png,
+        normal_png=normal_p.read_bytes() if normal_p.exists() else None,
+        occlusion_png=(ao_p.read_bytes() if ao_p.exists()
+                       and _ao_looks_usable(ao_p) else None),
+        name=doc.asset.name,
+    )
     return "package/preview.glb"
+
+
+def _ao_looks_usable(path: Path) -> bool:
+    """Reject broken geometry-AO maps (e.g. almost black from bad raycasts)."""
+    try:
+        arr = np.asarray(Image.open(path).convert("L"), dtype=np.float32)
+        return float(arr.mean()) >= 90.0
+    except Exception:
+        return False
 
 
 def _export_with_trimesh(trimesh, packet: Path, base_png: bytes, mr_png: bytes,
                          normal_png: bytes | None, ao_png: bytes | None, out: Path) -> None:
     data = np.load(packet, allow_pickle=True)
+    uv = data["uvs"].astype(np.float32).copy()
+    uv[:, 1] = 1.0 - uv[:, 1]
     mesh = trimesh.Trimesh(vertices=data["verts"], faces=data["tris"], process=False)
     from trimesh.visual.material import PBRMaterial
     from trimesh.visual.texture import TextureVisuals
@@ -245,7 +251,7 @@ def _export_with_trimesh(trimesh, packet: Path, base_png: bytes, mr_png: bytes,
         normalTexture=tex(normal_png) if normal_png else None,
         occlusionTexture=tex(ao_png) if ao_png else None,
     )
-    mesh.visual = TextureVisuals(uv=data["uvs"], material=material)
+    mesh.visual = TextureVisuals(uv=uv, material=material)
     mesh.export(out, file_type="glb")
 
 

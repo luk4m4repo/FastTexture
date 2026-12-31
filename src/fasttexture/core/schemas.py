@@ -92,7 +92,7 @@ class Budget(BaseModel):
 class BakeSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    atlas_size: int = 512                 # practical default; 1024/4096 optional
+    atlas_size: int = 1024                # practical default; 2048/4096 optional
     facing_power: float = 2.0
     outlier_sigma: float = 2.5
     edge_conf_px: float = 6.0

@@ -254,7 +254,10 @@ def run_bake(store, doc: RunDoc) -> BakeVersion:
             stack.append(sample_bilinear(arr, xg, yg))
         if channel == "ao":
             ao_geo = _geometry_ao(run_root, mesh, face, bc)
-            if ao_geo is not None:
+            # Geometry AO from sparse raycasts is unreliable on dense meshes
+            # (can be near-black); only use it when it looks sane, otherwise
+            # fall back to the per-view AO channels / neutral fill.
+            if ao_geo is not None and float(ao_geo.mean()) >= 0.5:
                 data["ao"] = ao_geo
                 continue
         if not stack:
