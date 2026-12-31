@@ -298,11 +298,18 @@ def cmd_ui(args: argparse.Namespace) -> int:
         print(f"WARNING: binding to {host} exposes this service beyond loopback. "
               "Set FASTTEXTURE_API_TOKEN and know what you are doing.", file=sys.stderr)
     from .api.app import create_app
+    from .restart import configure_restart
 
     token = os.environ.get("FASTTEXTURE_API_TOKEN", "")
     print(f"FastTexture UI+API on http://{host}:{args.port}/  (workspace: {ws})")
     print(f"mutation token: {'set (X-FastTexture-Token header required)' if token else 'not set (loopback open)'}")
-    uvicorn.run(create_app(), host=host, port=args.port, log_level="info")
+    config = uvicorn.Config(
+        create_app(), host=host, port=args.port, log_level="info",
+        timeout_graceful_shutdown=2,
+    )
+    server = uvicorn.Server(config)
+    configure_restart(server, host, args.port)
+    server.run()
     return 0
 
 

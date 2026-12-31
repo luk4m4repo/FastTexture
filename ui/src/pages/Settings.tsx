@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import ActionButton from '../components/ActionButton';
 import EmptyState from '../components/EmptyState';
 import StatusBadge from '../components/StatusBadge';
+import { api } from '../api';
+import type { AppSettingsData } from '../types';
 import { useStore } from '../store';
 
 interface BakeDefaults {
@@ -60,9 +62,99 @@ export default function Settings() {
   const [bake, setBake] = useState<BakeDefaults>(loadBake);
   const [applyBusy, setApplyBusy] = useState(false);
 
+  const [appCfg, setAppCfg] = useState<AppSettingsData | null>(null);
+  const [blenderPath, setBlenderPath] = useState('');
+  const [opencodeKey, setOpencodeKey] = useState('');
+  const [geminiKey, setGeminiKey] = useState('');
+  const [falKey, setFalKey] = useState('');
+  const [savingCfg, setSavingCfg] = useState(false);
+  const [cfgError, setCfgError] = useState<string | null>(null);
+  const [restarting, setRestarting] = useState(false);
+  const [restartError, setRestartError] = useState<string | null>(null);
+
+  async function loadConfig() {
+    try {
+      const cfg = await api.appSettings();
+      setAppCfg(cfg);
+      setBlenderPath(cfg.blender_path ?? '');
+      setCfgError(null);
+    } catch (err) {
+      setCfgError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   useEffect(() => {
     void loadMeta();
+    void loadConfig();
   }, [loadMeta]);
+
+  async function saveIntegrations() {
+    setSavingCfg(true);
+    setCfgError(null);
+    try {
+      const body: Record<string, unknown> = { blender_path: blenderPath };
+      if (opencodeKey.trim()) body.opencode_api_key = opencodeKey.trim();
+      if (geminiKey.trim()) body.gemini_api_key = geminiKey.trim();
+      if (falKey.trim()) body.fal_api_key = falKey.trim();
+      const cfg = await api.saveAppSettings(body);
+      setAppCfg(cfg);
+      setBlenderPath(cfg.blender_path ?? '');
+      setOpencodeKey('');
+      setGeminiKey('');
+      setFalKey('');
+      pushToast('success', 'Integration settings saved.');
+      await loadMeta();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setCfgError(message);
+      pushToast('error', `Settings save failed: ${message}`);
+    } finally {
+      setSavingCfg(false);
+    }
+  }
+
+  async function restartApp() {
+    setRestarting(true);
+    setRestartError(null);
+    const oldId =
+      health && typeof health.instance_id === 'string' ? health.instance_id : null;
+    try {
+      const res = await api.restart();
+      pushToast('info', res.message || 'FastTexture is restarting…');
+      const started = Date.now();
+      await new Promise<void>((resolve, reject) => {
+        const poll = async () => {
+          try {
+            const r = await fetch('/api/health', { cache: 'no-store' });
+            if (r.ok) {
+              const payload = (await r.json()) as { status?: string; instance_id?: string };
+              const isNewInstance =
+                payload.status === 'ok' &&
+                (!oldId || !payload.instance_id || payload.instance_id !== oldId);
+              if (isNewInstance && Date.now() - started > 700) {
+                resolve();
+                return;
+              }
+            }
+          } catch {
+            /* old server is down; keep waiting for the replacement */
+          }
+          if (Date.now() - started > 35000) {
+            reject(new Error('Restart timed out after 35 seconds. Check the server log.'));
+            return;
+          }
+          window.setTimeout(poll, 500);
+        };
+        window.setTimeout(poll, 900);
+      });
+      window.location.reload();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setRestartError(message);
+      setRestarting(false);
+      pushToast('error', message);
+    }
+  }
 
   function persistBake(next: BakeDefaults) {
     setBake(next);
@@ -96,7 +188,7 @@ export default function Settings() {
         <div>
           <h1>Settings</h1>
           <p className="page-sub">
-            Provider status, bake defaults and workspace health — read-only where it matters.
+            Provider status, local integrations, restart, bake defaults and workspace health.
           </p>
         </div>
         <div className="page-actions">
@@ -151,6 +243,166 @@ export default function Settings() {
         {providers && (
           <p className="muted settings-footnote">
             Raw status object: keys only, values reduced to booleans above.
+          </p>
+        )}
+      </section>
+
+      {/* ---- integrations / local settings ----------------------- */}
+      <section className="panel" aria-label="Integrations and local configuration">
+        <div className="panel-head">
+          <h2>Integrations &amp; local settings</h2>
+          <span className="muted">
+            Saved in your local workspace <code>.env</code>; keys are write-only.
+          </span>
+        </div>
+
+        <div className="settings-form">
+          <div className="field">
+            <label className="field-label" htmlFor="cfg-blender">
+              Blender executable — enables FBX/GLB/GLTF mesh conversion
+            </label>
+            <input
+              id="cfg-blender"
+              className="input"
+              value={blenderPath}
+              onChange={(e) => setBlenderPath(e.target.value)}
+              placeholder="C:\Program Files\Blender Foundation\Blender 5.0\blender.exe"
+              disabled={savingCfg}
+            />
+            <span className="field-hint">
+              {appCfg?.blender_available
+                ? 'Blender executable found — FBX/GLB conversion is available.'
+                : 'Not available — FBX/GLB uploads will be rejected until this points to blender.exe.'}
+            </span>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="cfg-opencode">
+              OpenCode API key (Nano Banana 3 image provider)
+            </label>
+            <input
+              id="cfg-opencode"
+              className="input"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              value={opencodeKey}
+              onChange={(e) => setOpencodeKey(e.target.value)}
+              placeholder={
+                appCfg?.keys_configured.opencode
+                  ? 'Configured — leave blank to keep current key'
+                  : 'oc_sk_…'
+              }
+              disabled={savingCfg}
+            />
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="cfg-gemini">
+              Gemini API key (direct Nano Banana 3 provider)
+            </label>
+            <input
+              id="cfg-gemini"
+              className="input"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              value={geminiKey}
+              onChange={(e) => setGeminiKey(e.target.value)}
+              placeholder={
+                appCfg?.keys_configured.gemini
+                  ? 'Configured — leave blank to keep current key'
+                  : 'AI Studio API key'
+              }
+              disabled={savingCfg}
+            />
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="cfg-fal">
+              fal.ai API key (optional hosted PATINA PBR)
+            </label>
+            <input
+              id="cfg-fal"
+              className="input"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              value={falKey}
+              onChange={(e) => setFalKey(e.target.value)}
+              placeholder={
+                appCfg?.keys_configured.fal
+                  ? 'Configured — leave blank to keep current key'
+                  : 'FAL_KEY (optional)'
+              }
+              disabled={savingCfg}
+            />
+          </div>
+        </div>
+
+        <div className="settings-actions">
+          <ActionButton
+            variant="primary"
+            busy={savingCfg}
+            onClick={() => void saveIntegrations()}
+          >
+            Save integration settings
+          </ActionButton>
+          <span className="muted">
+            Keys are sent only to this local backend, stored in{' '}
+            <code>{appCfg?.env_file ?? 'workspace .env'}</code>, and never returned to the
+            browser.
+          </span>
+        </div>
+
+        {cfgError && (
+          <p className="form-error" role="alert">
+            {cfgError}
+          </p>
+        )}
+
+        {appCfg && (
+          <dl className="kv">
+            <div className="kv-row">
+              <dt>workspace</dt>
+              <dd className="mono">{appCfg.workspace}</dd>
+            </div>
+            <div className="kv-row">
+              <dt>settings file</dt>
+              <dd className="mono">{appCfg.env_file}</dd>
+            </div>
+          </dl>
+        )}
+      </section>
+
+      {/* ---- restart ---------------------------------------------- */}
+      <section className="panel" aria-label="Restart FastTexture">
+        <div className="panel-head">
+          <h2>Restart FastTexture</h2>
+          <span className="muted">
+            {appCfg?.restart_supported
+              ? 'Graceful relaunch on the same host and port'
+              : 'Only available when launched with `fasttexture ui`'}
+          </span>
+        </div>
+        <p className="muted">
+          Restarts the local server and reloads environment settings. The page disconnects
+          briefly and reconnects automatically when the new server is ready.
+        </p>
+        <div className="settings-actions">
+          <ActionButton
+            variant="secondary"
+            busy={restarting}
+            disabled={!appCfg?.restart_supported || restarting}
+            onClick={() => void restartApp()}
+          >
+            ↻ Restart FastTexture
+          </ActionButton>
+          {restarting && <span className="muted">Restarting… reconnecting automatically.</span>}
+        </div>
+        {restartError && (
+          <p className="form-error" role="alert">
+            {restartError}
           </p>
         )}
       </section>
@@ -272,8 +524,8 @@ export default function Settings() {
               {JSON.stringify(sanitizedHealth, null, 2)}
             </pre>
             <p className="muted">
-              Read-only. Credential-looking keys are redacted before display; this UI never
-              asks for provider secrets.
+              Read-only health payload. Credential-looking values are redacted before display;
+              API keys can be updated only through the write-only integration fields above.
             </p>
           </>
         ) : (

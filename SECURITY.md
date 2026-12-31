@@ -14,7 +14,8 @@ FastTexture is a **local-first** application. Its default trust boundary is a si
 
 Key invariants:
 
-- API keys exist only in server environment/configuration; they are never sent to the browser, logs, run manifests, or share exports.
+- API keys exist only in server environment/configuration; they are never sent back to the browser, logs, run manifests, or share exports. The loopback Settings endpoint can accept write-only key updates and stores them in the local workspace `.env`; existing values are never returned or displayed.
+- State-changing HTTP endpoints (including settings and restart) accept only registered typed ops.
 - State-changing HTTP endpoints accept only registered actions. There is no arbitrary Python, shell, node-code, or URL execution.
 - Artifact reads and writes are confined to the configured workspace using canonical-path validation.
 - Uploads are extension- and size-limited and filenames are sanitized.

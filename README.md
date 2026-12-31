@@ -70,7 +70,7 @@ GEMINI_API_KEY=...
 FAL_KEY=...
 ```
 
-You can also place `.env` in the directory where you launch FastTexture, or set real Windows environment variables. Precedence is: existing shell/process env → launch-directory `.env` → workspace `.env` → `~/.fasttexture/.env`. `.env` is git-ignored. The web UI's Settings page reports only whether each provider is configured; it never returns or displays key values. Restart `fasttexture ui` after changing keys.
+You can also place `.env` in the directory where you launch FastTexture, or set real Windows environment variables. Precedence is: existing shell/process env → launch-directory `.env` → workspace `.env` → `~/.fasttexture/.env`. `.env` is git-ignored. The web UI's **Settings → Integrations & local settings** section can also save the Blender executable path and write-only API keys directly to the workspace `.env`; the server never returns or displays existing key values. An optional **Restart FastTexture** button gracefully relaunches the server and reconnects the page.
 
 The generated/working data lives under `~/.fasttexture` by default (`runs/`, uploads, inbox), or `FASTTEXTURE_WORKSPACE` if set.
 

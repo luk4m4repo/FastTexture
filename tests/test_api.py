@@ -167,3 +167,50 @@ def test_api_web_alias_and_ui_serialization(client: TestClient, workspace: Path)
     assert jobs["paid_calls_possible"] is False
     assert jobs["jobs"] and jobs["jobs"][0]["kind"] == "style_sheet"
     assert jobs["jobs"][0]["prompt_preview"]
+
+
+def test_app_settings_blender_and_write_only_keys(client: TestClient, workspace: Path,
+                                                  tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+    monkeypatch.delenv("FASTTEXTURE_BLENDER", raising=False)
+    monkeypatch.setenv("FASTTEXTURE_WORKSPACE", str(workspace))
+
+    r = client.get("/api/settings")
+    assert r.status_code == 200
+    initial = r.json()
+    assert Path(initial["env_file"]) == workspace / ".env"
+    assert initial["restart_supported"] is False
+
+    fake_blender = tmp_path / "blender.exe"
+    fake_blender.write_text("fake", encoding="utf-8")
+    body = {
+        "blender_path": str(fake_blender),
+        "opencode_api_key": "oc_sk_unit_test_fake_value",
+    }
+    r = client.put("/api/settings", json=body)
+    assert r.status_code == 200, r.text
+    updated = r.json()
+    assert updated["blender_path"] == str(fake_blender.resolve())
+    assert updated["blender_available"] is True
+    assert updated["keys_configured"]["opencode"] is True
+    # write-only: credential value never returned in API or stored in status
+    assert "oc_sk_unit_test_fake_value" not in r.text
+    env_text = (workspace / ".env").read_text(encoding="utf-8")
+    assert "OPENCODE_API_KEY=oc_sk_unit_test_fake_value" in env_text
+    assert "FASTTEXTURE_BLENDER=" in env_text
+    assert client.get("/api/providers/status").json()["image"]["opencode"] is True
+
+    # blank API key leaves the existing key untouched
+    r = client.put("/api/settings", json={"opencode_api_key": ""})
+    assert r.status_code == 200
+    assert "OPENCODE_API_KEY=oc_sk_unit_test_fake_value" in (workspace / ".env").read_text(encoding="utf-8")
+
+    # bad Blender path is rejected without clobbering settings
+    r = client.put("/api/settings", json={"blender_path": str(tmp_path / "missing.exe")})
+    assert r.status_code == 400
+    assert r.json()["detail"]
+    assert client.get("/api/settings").json()["blender_available"] is True
+
+    # restart endpoint is unavailable through an unmanaged TestClient
+    r = client.post("/api/admin/restart")
+    assert r.status_code == 409

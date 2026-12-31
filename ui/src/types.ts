@@ -105,7 +105,25 @@ export interface Run {
 
 export type ProvidersStatus = Record<string, unknown>;
 
+export interface AppSettingsData {
+  workspace: string;
+  env_file: string;
+  blender_path: string;
+  blender_available: boolean;
+  keys_configured: {
+    opencode: boolean;
+    gemini: boolean;
+    fal: boolean;
+  };
+  restart_supported: boolean;
+  updated?: string[];
+}
+
 export interface HealthInfo {
+  status?: string;
+  version?: string;
+  service?: string;
+  instance_id?: string;
   [key: string]: unknown;
 }
 

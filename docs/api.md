@@ -2,10 +2,13 @@
 
 The API is same-origin and intended for `127.0.0.1`. All paths are relative to the local server. Set `FASTTEXTURE_API_TOKEN` to require a bearer token for state-changing calls.
 
-## Health and providers
+## Health, settings and providers
 
-- `GET /api/health` — service/version/workspace-safe health information.
+- `GET /api/health` — service/version/workspace-safe health information and process `instance_id`.
 - `GET /api/providers/status` — configured availability booleans only. Secret values are never returned.
+- `GET /api/settings` — non-secret runtime settings, effective env-file path, Blender availability, key-configured booleans and restart support.
+- `PUT /api/settings` — updates `blender_path` and/or write-only API keys (`opencode_api_key`, `gemini_api_key`, `fal_api_key`) in the local workspace `.env`. Key values are never echoed.
+- `POST /api/admin/restart` — graceful relaunch through the `fasttexture ui` launcher on the same host/port. Returns 409 when running under an unmanaged test server.
 
 ## Uploads and runs
 

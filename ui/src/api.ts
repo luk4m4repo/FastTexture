@@ -3,6 +3,7 @@
 // through relative URLs instead.
 
 import type {
+  AppSettingsData,
   HealthInfo,
   ProvidersStatus,
   Run,
@@ -124,6 +125,16 @@ export const api = {
   health: () => request<HealthInfo>('/api/health'),
 
   providers: () => request<ProvidersStatus>('/api/providers/status'),
+
+  appSettings: () => request<AppSettingsData>('/api/settings'),
+
+  saveAppSettings: (body: Record<string, unknown>) =>
+    request<AppSettingsData>('/api/settings', put(body)),
+
+  restart: () =>
+    request<{ restarting: boolean; message: string }>('/api/admin/restart', {
+      method: 'POST',
+    }),
 
   runs: () => request<unknown>('/api/runs'),
 

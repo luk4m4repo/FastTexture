@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,8 @@ from ..core.runstore import RunStore, list_runs
 from ..core.workspace import ensure_workspace, run_dir, workspace_root
 from ..pipeline.controller import RunController, create_run
 from ..providers.registry import provider_status
+from ..restart import request_restart, restart_supported, shutdown_requested
+from ..settings_store import read_public_settings, update_settings
 from .security import (
     MAX_UPLOAD_BYTES,
     MAX_UPLOAD_FILES,
@@ -79,9 +82,21 @@ class ActionBody(BaseModel):
     locked: bool | None = None
 
 
+class AppSettingsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    blender_path: str | None = None
+    opencode_api_key: str | None = None
+    gemini_api_key: str | None = None
+    fal_api_key: str | None = None
+
+
 # --------------------------------------------------------------------------- #
 # app
 # --------------------------------------------------------------------------- #
+_INSTANCE_ID = uuid.uuid4().hex[:12]
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="FastTexture", version=__version__,
                   docs_url="/api/docs", openapi_url="/api/openapi.json")
@@ -103,12 +118,35 @@ def create_app() -> FastAPI:
     # ------------------------------------------------------------------ #
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
-        return {"status": "ok", "version": __version__, "service": "fasttexture"}
+        return {"status": "ok", "version": __version__, "service": "fasttexture",
+                "instance_id": _INSTANCE_ID}
 
     @app.get("/api/providers/status")
     async def providers_status() -> dict[str, Any]:
         """Booleans only — secrets never leave the server."""
         return provider_status()
+
+    @app.get("/api/settings")
+    async def get_app_settings() -> dict[str, Any]:
+        return read_public_settings()
+
+    @app.put("/api/settings", dependencies=[Depends(check_token)])
+    async def put_app_settings(body: AppSettingsBody) -> dict[str, Any]:
+        payload = body.model_dump(exclude_unset=True)
+        try:
+            result = update_settings(payload)
+        except FastTextureError as exc:
+            raise HTTPException(status_code=400, detail=sanitize(exc.message)) from exc
+        result["updated"] = sorted(payload.keys())
+        return result
+
+    @app.post("/api/admin/restart", dependencies=[Depends(check_token)])
+    async def post_restart() -> dict[str, Any]:
+        if not restart_supported():
+            raise HTTPException(status_code=409, detail="restart is available when launched with `fasttexture ui`")
+        if not request_restart():
+            raise HTTPException(status_code=409, detail="restart could not be scheduled")
+        return {"restarting": True, "message": "FastTexture is restarting on the same host and port."}
 
     @app.get("/api/runs")
     async def get_runs() -> list[dict[str, Any]]:
@@ -246,7 +284,7 @@ def create_app() -> FastAPI:
             # small heartbeat text so proxies keep the stream open
             yield ": connected\n\n"
             while True:
-                if await request.is_disconnected():
+                if await request.is_disconnected() or shutdown_requested():
                     break
                 batch = read_events(store.dir, after=pos)
                 if batch:
