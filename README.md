@@ -19,7 +19,7 @@ It's free, fast, and can be used with the provider you already have (multi API k
 
 ## Requirements
 
-FastTexture runs on CPU — there is no GPU or local model to install. You only need Python (3.12+ recommended) and, if you want to rebuild the web UI, Node 20+.
+FastTexture runs on CPU, there is no GPU or local model to install. You only need Python (3.12+ recommended) and, if you want to rebuild the web UI, Node 20+.
 
 * **Python:** 3.12+ (3.11 works, with the optional Blender fallback for FBX/GLB since the Assimp wheel is 3.12+).
 * **Node 20+:** only to run `npm run build` in `ui/`; a prebuilt `ui/dist` is used at runtime.
@@ -161,6 +161,7 @@ uv run pytest
 
 ### Current limitations
 
+* Providers were setup for my personal usecase, but broader API key acceptance is on the way.
 * Built-in upscaling to 4K/8K is not implemented yet; bake atlas default is 1024² (source views are 1024²). A lightweight Real-ESRGAN + deterministic data-map upscaler is planned.
 * USD point-instancers / instanced prototypes are not expanded.
 * Neural/AI PBR is an estimate; cloud PBR (image/fal) requires review in PBR Acceptance, and derived fallbacks cover missing channels.
