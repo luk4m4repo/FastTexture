@@ -89,6 +89,7 @@ def create_run(
     demo: bool = False,
     sample: str = "synthetic",
     views: int = 10,
+    view_names: Iterable[str] | None = None,
     seed: int = 0,
     pbr_provider: str = "derived",
     settings: RunSettings | None = None,
@@ -150,6 +151,8 @@ def create_run(
         shutil.copy2(ref_p, dest)
         ref_rels_out.append(rel_to(run_root, dest))
 
+    from ..geometry.cameras import normalize_views, resolve_views
+
     if settings is None:
         settings = RunSettings(
             provider=_image_provider_enum(provider),
@@ -162,8 +165,15 @@ def create_run(
     else:
         settings.provider = _image_provider_enum(provider)
         settings.auto_approve = auto_approve
-
-    from ..geometry.cameras import view_names
+    if view_names is not None:
+        selected = normalize_views(list(view_names))
+        settings.view_names = selected
+        settings.views = len(selected)
+    elif settings.view_names:
+        selected = normalize_views(list(settings.view_names))
+        settings.view_names = selected
+        settings.views = len(selected)
+    view_list = resolve_views(settings.view_names or None, settings.views)
 
     doc = RunDoc(
         run_id=run_id,
@@ -176,7 +186,7 @@ def create_run(
         refs=ref_rels_out,
         views=[
             ViewRecord(name=vn, index=i, created_at=_now(), updated_at=_now())
-            for i, vn in enumerate(view_names(settings.views))
+            for i, vn in enumerate(view_list)
         ],
     )
     (run_root / "art_direction.md").write_text(
@@ -924,6 +934,14 @@ class RunController:
                 changed.append("provider")
                 if doc.style_sheet or any(v.generated for v in doc.views):
                     stale = self.store.mark_stale(doc, ["style_draft"])
+        if "view_names" in payload and payload["view_names"] is not None:
+            from ..geometry.cameras import normalize_views, resolve_views
+
+            new_names = normalize_views(list(payload["view_names"]))
+            current = resolve_views(doc.settings.view_names or None, doc.settings.views)
+            if new_names != current:
+                self._apply_view_selection(doc, new_names)
+                changed.append("view_names")
         pbr_invalidate = False
         if "pbr_provider" in payload and payload["pbr_provider"] is not None:
             new_pbr = PBRProviderName(payload["pbr_provider"])
@@ -987,6 +1005,40 @@ class RunController:
         return {"changed": changed, "stale_nodes": stale,
                 "settings": doc.settings.model_dump(mode="json"),
                 "next_action": doc.next_action}
+
+    def _apply_view_selection(self, doc: RunDoc, names: list[str]) -> None:
+        """Store an explicit view selection; clear prepared data if geometry exists."""
+        import shutil
+
+        cleared = False
+        for sub in ("geometry", "view_packets", "generated_views", "pbr_packets",
+                    "bake", "package", "share", "coverage", "preview", "previews"):
+            target = self.dir / sub
+            if target.exists():
+                cleared = True
+            shutil.rmtree(target, ignore_errors=True)
+        doc.settings.view_names = list(names)
+        doc.settings.views = len(names)
+        doc.views = [
+            ViewRecord(name=vn, index=i, created_at=_now(), updated_at=_now())
+            for i, vn in enumerate(names)
+        ]
+        if cleared:
+            doc.state = RunState.INTAKE
+            doc.style_sheet = None
+            doc.style_approved = False
+            doc.bakes = []
+            doc.latest_bake = None
+            doc.latest_preview_glb = None
+            doc.coverage = None
+            doc.share = None
+            doc.errors = []
+            doc.stale_nodes = []
+            self.store.log(doc, f"view selection changed to {len(names)} views "
+                                f"({', '.join(names)}) — geometry and downstream outputs cleared; "
+                                "back to intake")
+        else:
+            self.store.log(doc, f"view selection set to {len(names)} views ({', '.join(names)})")
 
     def replace_mesh(self, rel_mesh_path: str) -> dict[str, Any]:
         """Swap the run's mesh and clear every downstream output (back to intake)."""

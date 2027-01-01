@@ -163,7 +163,10 @@ def prepare_geometry(store, doc: RunDoc) -> dict[str, Any]:
     except Exception as exc:  # preview is best-effort
         store.log(doc, f"geometry mesh preview skipped: {exc}", level="warning")
 
-    cams = cameras_mod.camera_set(mesh, doc.settings.views)
+    from ..geometry.cameras import resolve_views
+
+    view_list = resolve_views(doc.settings.view_names or None, doc.settings.views)
+    cams = cameras_mod.camera_set(mesh, doc.settings.views, names=view_list)
     cameras_mod.save_cameras(geo / "cameras.json", cams, doc.settings.clay_resolution)
 
     materials = []

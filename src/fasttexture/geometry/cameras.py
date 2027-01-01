@@ -32,16 +32,80 @@ _VIEWS_DIAGONALS = [
     ("back_right", (_DIAG, _DIAG, 0.0), (0.0, 0.0, 1.0)),
 ]
 
+MIN_VIEWS = 3
+
+#: Ordered catalog of selectable cameras.  ``recommended`` views are the
+#: minimum baseline for good bake coverage; ``optional`` views add diagonal
+#: coverage for hard-to-reach areas.
+VIEW_CATALOG: list[dict[str, str]] = [
+    {"name": "front", "label": "Front", "tier": "recommended",
+     "help": "front orthographic view (-Y)"},
+    {"name": "back", "label": "Back", "tier": "recommended",
+     "help": "rear orthographic view (+Y)"},
+    {"name": "right", "label": "Right", "tier": "recommended",
+     "help": "right side view (+X)"},
+    {"name": "left", "label": "Left", "tier": "recommended",
+     "help": "left side view (-X)"},
+    {"name": "top", "label": "Top", "tier": "recommended",
+     "help": "top-down view (+Z)"},
+    {"name": "bottom", "label": "Bottom", "tier": "recommended",
+     "help": "underside view (-Z) — untick for objects that sit on a base"},
+    {"name": "front_left", "label": "Front-left 3/4", "tier": "optional",
+     "help": "45° diagonal between front and left — extra coverage"},
+    {"name": "front_right", "label": "Front-right 3/4", "tier": "optional",
+     "help": "45° diagonal between front and right — extra coverage"},
+    {"name": "back_left", "label": "Back-left 3/4", "tier": "optional",
+     "help": "45° diagonal between back and left — extra coverage"},
+    {"name": "back_right", "label": "Back-right 3/4", "tier": "optional",
+     "help": "45° diagonal between back and right — extra coverage"},
+]
+
+_CAMERA_SPECS = {name: (eye, up) for name, eye, up in _VIEWS_6 + _VIEWS_DIAGONALS}
+RECOMMENDED_VIEWS = [v["name"] for v in VIEW_CATALOG if v["tier"] == "recommended"]
+OPTIONAL_VIEWS = [v["name"] for v in VIEW_CATALOG if v["tier"] == "optional"]
+ALL_VIEWS = [v["name"] for v in VIEW_CATALOG]
+
 
 def view_names(count: int) -> list[str]:
+    """Legacy 6/10-view sets (still used by old run.json files and tests)."""
     if count <= 6:
         return [n for n, _, _ in _VIEWS_6]
     return [n for n, _, _ in _VIEWS_6 + _VIEWS_DIAGONALS]
 
 
-def camera_set(mesh: Mesh, count: int = 10) -> list[dict[str, Any]]:
-    """Build the camera list with a shared ortho scale fitted to the mesh."""
-    specs = _VIEWS_6 + (_VIEWS_DIAGONALS if count > 6 else [])
+def normalize_views(names: list[str] | tuple[str, ...]) -> list[str]:
+    """Validate and canonicalize a custom view selection (catalog order)."""
+    from ..core.errors import ValidationError
+
+    raw = [str(n).strip().lower() for n in names if str(n).strip()]
+    unknown = [n for n in raw if n not in _CAMERA_SPECS]
+    if unknown:
+        raise ValidationError(
+            f"unknown view(s): {', '.join(unknown)} (choose from {', '.join(ALL_VIEWS)})")
+    chosen = set(raw)
+    ordered = [n for n in ALL_VIEWS if n in chosen]
+    if len(ordered) < MIN_VIEWS:
+        raise ValidationError(
+            f"select at least {MIN_VIEWS} views (got {len(ordered)}); recommended minimum is "
+            f"{len(RECOMMENDED_VIEWS)} ({', '.join(RECOMMENDED_VIEWS)})")
+    return ordered
+
+
+def resolve_views(selected: list[str] | None, legacy_count: int = 10) -> list[str]:
+    """Effective view list: explicit selection wins over the legacy 6/10 count."""
+    if selected:
+        return normalize_views(selected)
+    return view_names(legacy_count)
+
+
+def camera_set(mesh: Mesh, count: int = 10, names: list[str] | None = None) -> list[dict[str, Any]]:
+    """Build the camera list with a shared ortho scale fitted to the mesh.
+
+    ``names`` selects an explicit subset of catalog views; without it the
+    legacy 6/10-view axis (+ diagonals) set is used.
+    """
+    chosen = normalize_views(names) if names else view_names(count)
+    specs = [(n, *_CAMERA_SPECS[n]) for n in chosen]
     center = (mesh.bounds()[:3] + mesh.bounds()[3:]) * 0.5
     rel = mesh.verts - center
 

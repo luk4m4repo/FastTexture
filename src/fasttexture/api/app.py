@@ -56,6 +56,7 @@ class CreateRunBody(BaseModel):
     demo: bool = False
     demo_sample: str = "spaceship"
     views: int = 10
+    view_names: list[str] | None = None
     seed: int = 0
     pbr_provider: str = "derived"
 
@@ -72,6 +73,7 @@ class SettingsBody(BaseModel):
     provider: str | None = None
     pbr_provider: str | None = None
     pbr_maps: list[str] | None = None
+    view_names: list[str] | None = None
     seed: int | None = None
     bake: dict[str, Any] | None = None
     max_paid_calls: int | None = Field(default=None, ge=0, le=500)
@@ -126,6 +128,16 @@ def create_app() -> FastAPI:
     async def health() -> dict[str, Any]:
         return {"status": "ok", "version": __version__, "service": "fasttexture",
                 "instance_id": _INSTANCE_ID}
+
+    @app.get("/api/views/catalog")
+    async def get_view_catalog() -> dict[str, Any]:
+        from ..geometry.cameras import MIN_VIEWS, RECOMMENDED_VIEWS, VIEW_CATALOG
+
+        return {
+            "views": [dict(v) for v in VIEW_CATALOG],
+            "recommended": list(RECOMMENDED_VIEWS),
+            "min_views": MIN_VIEWS,
+        }
 
     @app.get("/api/providers/status")
     async def providers_status() -> dict[str, Any]:
@@ -218,7 +230,7 @@ def create_app() -> FastAPI:
                 sample=body.demo_sample or "spaceship",
                 provider="demo", auto_approve=True, art_direction=body.art_direction,
                 views=body.views if body.views in (6, 10) else 10, seed=body.seed,
-                pbr_provider="derived",
+                pbr_provider="derived", view_names=body.view_names,
             )
         else:
             if not body.mesh_path:
@@ -238,7 +250,7 @@ def create_app() -> FastAPI:
                     reference_paths=body.reference_paths, provider=body.provider,
                     art_direction=body.art_direction, auto_approve=body.auto_approve,
                     views=body.views if body.views in (6, 10) else 10, seed=body.seed,
-                    pbr_provider=body.pbr_provider,
+                    pbr_provider=body.pbr_provider, view_names=body.view_names,
                 )
             except FastTextureError as exc:
                 raise HTTPException(status_code=400, detail=sanitize(exc.message)) from exc

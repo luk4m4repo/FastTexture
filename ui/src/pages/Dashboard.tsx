@@ -5,9 +5,11 @@ import ArtifactImage from '../components/ArtifactImage';
 import EmptyState from '../components/EmptyState';
 import FileDrop from '../components/FileDrop';
 import StatusBadge from '../components/StatusBadge';
+import ViewPicker from '../components/ViewPicker';
 import { api } from '../api';
 import { useStore, shouldAutoRefresh } from '../store';
 import type { Run } from '../types';
+import { ALL_VIEW_NAMES, MIN_VIEWS } from '../views';
 import {
   canonicalStatus,
   clip,
@@ -156,6 +158,7 @@ function NewRunDialog({ open, onClose, providerFlags }: NewRunProps) {
   const [direction, setDirection] = useState('');
   const [provider, setProvider] = useState<string>('opencode');
   const [pbrProvider, setPbrProvider] = useState<string>('derived');
+  const [selectedViews, setSelectedViews] = useState<string[]>([...ALL_VIEW_NAMES]);
   const [autoApprove, setAutoApprove] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -167,6 +170,10 @@ function NewRunDialog({ open, onClose, providerFlags }: NewRunProps) {
     setError(null);
     if (meshFiles.length === 0) {
       setError('A mesh file (.obj / .fbx / .glb / .gltf / .stl / .usd) is required.');
+      return;
+    }
+    if (selectedViews.length < MIN_VIEWS) {
+      setError(`Select at least ${MIN_VIEWS} views to generate.`);
       return;
     }
     setBusy(true);
@@ -181,6 +188,7 @@ function NewRunDialog({ open, onClose, providerFlags }: NewRunProps) {
         reference_paths: uploaded.refs,
         provider,
         pbr_provider: pbrProvider,
+        view_names: selectedViews,
         art_direction: direction,
         auto_approve: autoApprove,
       });
@@ -254,6 +262,23 @@ function NewRunDialog({ open, onClose, providerFlags }: NewRunProps) {
               onChange={(e) => setDirection(e.target.value)}
             />
             <span className="field-hint">Becomes the brief every stage reads from.</span>
+          </div>
+
+          <div className="field">
+            <span className="field-label" id="nr-views-label">Views to generate</span>
+            <ViewPicker value={selectedViews} onChange={setSelectedViews} disabled={busy} />
+            <span className="field-hint">
+              Estimated paid calls for views:{' '}
+              <strong>
+                {1 + selectedViews.length}
+                {pbrProvider === 'image' && provider !== 'demo' ? ` + ${selectedViews.length} PBR` : ''}
+                {pbrProvider === 'fal' && provider !== 'demo' ? ` + ${selectedViews.length} PBR` : ''}
+              </strong>{' '}
+              (1 look sheet + {selectedViews.length} view images
+              {pbrProvider === 'image' && provider !== 'demo' ? '; PBR maps reuse the image provider, 1 sheet per view' : ''}
+              {pbrProvider === 'fal' && provider !== 'demo' ? '; fal PATINA bills per view and per map' : ''}
+              ). Fewer views = lower cost.
+            </span>
           </div>
 
           <div className="field-row">

@@ -134,7 +134,8 @@ class RunSettings(BaseModel):
         default_factory=lambda: ["roughness", "metallic", "normal", "ao"]
     )
     seed: int = 0
-    views: int = 10                       # 6 or 10
+    views: int = 10                       # legacy count (6 or 10); mirrors len(view_names) when set
+    view_names: list[str] = Field(default_factory=list)  # explicit selection; [] => legacy default
     clay_resolution: int = 512
     auto_approve: bool = False
     style_review: bool = True             # operator gate after the style draft

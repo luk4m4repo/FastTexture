@@ -130,6 +130,12 @@ export interface Run {
   active_action_events_after?: number | null;
   mesh_path?: string;
   manifest?: unknown;
+  settings?: {
+    view_names?: string[];
+    views?: number;
+    pbr_maps?: string[];
+    [key: string]: unknown;
+  };
   [key: string]: unknown;
 }
 

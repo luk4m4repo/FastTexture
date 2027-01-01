@@ -65,7 +65,8 @@ def cmd_new(args: argparse.Namespace) -> int:
     run_id = create_run(
         ws, name=args.name, mesh_path=args.mesh, reference_paths=refs,
         provider=args.provider, art_direction=art, auto_approve=args.auto_approve,
-        views=args.views, seed=args.seed, pbr_provider=args.pbr,
+        views=args.views, view_names=_cli_views(args), seed=args.seed,
+        pbr_provider=args.pbr,
     )
     doc = RunStore(run_id, ws).load()
     print(f"created run {run_id}")
@@ -247,6 +248,14 @@ def cmd_share(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cli_views(args: argparse.Namespace) -> list[str] | None:
+    """Parse --view-names (comma-separated) into an explicit selection."""
+    raw = getattr(args, "view_names", None)
+    if not raw:
+        return None
+    return [part.strip().lower() for part in str(raw).split(",") if part.strip()]
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     """Offline end-to-end sample: no network, no keys, auto-approved."""
     from .pipeline.controller import RunController, create_run
@@ -254,7 +263,8 @@ def cmd_demo(args: argparse.Namespace) -> int:
     ws = _workspace(args)
     run_id = create_run(
         ws, name=args.name, demo=True, sample=getattr(args, "sample", "spaceship"),
-        provider="demo", auto_approve=True, views=args.views, seed=args.seed,
+        provider="demo", auto_approve=True, views=args.views,
+        view_names=_cli_views(args), seed=args.seed,
     )
     print(f"demo run created: {run_id} (offline, auto-approved, no paid calls)")
     ctrl = RunController(run_id)
@@ -336,6 +346,10 @@ def build_parser() -> argparse.ArgumentParser:
                     choices=["gemini", "opencode", "web", "web_manual", "demo"])
     sp.add_argument("--pbr", default="derived", choices=["derived", "fal"])
     sp.add_argument("--views", type=int, default=10, choices=[6, 10])
+    sp.add_argument("--view-names", default="",
+                    help="comma-separated custom selection, e.g. front,back,left,right,top "
+                         "(overrides --views; min 3; catalog: front,back,left,right,top,bottom,"
+                         "front_left,front_right,back_left,back_right)")
     sp.add_argument("--seed", type=int, default=0)
     sp.add_argument("--auto-approve", action="store_true",
                     help="skip operator gates (demo/testing)")
@@ -386,6 +400,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--sample", choices=["spaceship", "synthetic"], default="spaceship",
                     help="bundled Spaceship sample (default) or tiny synthetic sphere")
     sp.add_argument("--views", type=int, default=10, choices=[6, 10])
+    sp.add_argument("--view-names", default="",
+                    help="comma-separated custom view selection (e.g. front,back,left,right,top)")
     sp.add_argument("--seed", type=int, default=0)
     sp.set_defaults(func=cmd_demo)
 

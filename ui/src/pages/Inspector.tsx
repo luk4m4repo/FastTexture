@@ -5,6 +5,8 @@ import ActionButton from '../components/ActionButton';
 import ArtifactImage from '../components/ArtifactImage';
 import EmptyState from '../components/EmptyState';
 import StatusBadge from '../components/StatusBadge';
+import ViewPicker from '../components/ViewPicker';
+import { ALL_VIEW_NAMES, MIN_VIEWS } from '../views';
 import { PIPELINE, downstreamOf, nodeInfo } from '../graph/topology';
 import { useStore } from '../store';
 import type { Run, RunNode, RunView } from '../types';
@@ -359,6 +361,93 @@ function MeshReplacePanel({ run }: { run: Run }) {
         natively without Blender (STL without UVs gets an automatic xatlas UV atlas).
         Replacing clears geometry, view packets, generated views, PBR maps, bakes,
         package and share so nothing from the old mesh reaches the new result.
+      </p>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* View selection (which cameras to generate)                          */
+/* ------------------------------------------------------------------ */
+
+function currentViewSelection(run: Run): string[] {
+  const fromSettings = run.settings?.view_names;
+  if (Array.isArray(fromSettings) && fromSettings.length > 0) {
+    return ALL_VIEW_NAMES.filter((n) => fromSettings.includes(n));
+  }
+  const fromViews = (run.views ?? [])
+    .map((v) => String(v.name ?? v.id ?? ''))
+    .filter((n) => ALL_VIEW_NAMES.includes(n));
+  if (fromViews.length > 0) return ALL_VIEW_NAMES.filter((n) => fromViews.includes(n));
+  return [...ALL_VIEW_NAMES];
+}
+
+function ViewSelectionPanel({ run }: { run: Run }) {
+  const saveSettings = useStore((s) => s.saveSettings);
+  const actionBusy = useStore((s) => s.actionBusy);
+  const current = useMemo(() => currentViewSelection(run), [run]);
+  const [selected, setSelected] = useState<string[]>(current);
+  const [saving, setSaving] = useState(false);
+  const syncKey = `${run.id}:${current.join(',')}`;
+  useEffect(() => {
+    setSelected(current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncKey]);
+  const dirty = selected.join(',') !== current.join(',');
+  const stage = String(run.status ?? '').toLowerCase();
+  const prepared =
+    (stage !== 'intake' && stage !== 'prepare') ||
+    (run.views ?? []).some((v) => Boolean(v.clay_path) || Boolean(v.generated_path));
+
+  async function save() {
+    if (selected.length < MIN_VIEWS) {
+      useStore.getState().pushToast('info', `Select at least ${MIN_VIEWS} views.`);
+      return;
+    }
+    if (prepared) {
+      if (
+        !window.confirm(
+          `Change the view selection to ${selected.length} views (${selected.join(', ')})?\n\n` +
+            'This clears geometry, generated views, PBR maps, bakes, package and share and restarts the run at Intake.\n\n' +
+            'Already paid image calls cannot be refunded.',
+        )
+      ) {
+        return;
+      }
+    }
+    setSaving(true);
+    try {
+      await saveSettings(run.id, { view_names: selected });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="view-selection-panel">
+      <span className="field-label">Views to generate</span>
+      <ViewPicker value={selected} onChange={setSelected} disabled={saving || Boolean(actionBusy)} />
+      <div className="view-actions">
+        <ActionButton
+          size="sm"
+          variant="primary"
+          busy={saving}
+          disabled={!dirty || Boolean(actionBusy)}
+          title={
+            prepared
+              ? 'Changing views after geometry prep clears geometry, generated views, PBR, bakes, package and share and returns to Intake.'
+              : 'Save the view selection; it is used when geometry is prepared.'
+          }
+          onClick={() => void save()}
+        >
+          Save view selection
+        </ActionButton>
+        {dirty && <span className="muted">unsaved changes</span>}
+      </div>
+      <p className="insp-help">
+        {prepared
+          ? 'Changing views after geometry prep clears geometry, generated views, PBR maps, bakes, package and share and restarts at Intake.'
+          : 'Pick only the cameras you need: each view image is one paid call (plus the single look sheet). Recommended minimum is 6 axis views; 4 diagonal views are optional extra coverage.'}
       </p>
     </div>
   );
@@ -1088,7 +1177,13 @@ export default function Inspector({ run }: Props) {
                 </ActionButton>
               </div>
             )}
-            {selectedNodeId === 'intake' && <MeshReplacePanel run={run} />}
+            {selectedNodeId === 'intake' && (
+              <>
+                <MeshReplacePanel run={run} />
+                <ViewSelectionPanel run={run} />
+              </>
+            )}
+            {selectedNodeId === 'sequential_views' && <ViewSelectionPanel run={run} />}
             {selectedNodeId === 'pbr' && <PbrSettingsPanel run={run} />}
             {selectedNodeId === 'pbr_acceptance' && <PbrReviewPanel run={run} />}
           </div>
