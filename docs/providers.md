@@ -22,6 +22,19 @@ The adapter calls Gemini `generateContent` with Nano Banana 3. Billing and any s
 
 No API key is used and no paid request is made. `web-jobs` creates one folder per pending view with a prompt, ordered references and instructions. You upload those references and paste the prompt into Gemini web yourself, then place the result in the import inbox. `import-web` runs the same registration and acceptance checks as any other provider.
 
+## OpenAI-compatible providers
+
+The provider catalog (`src/fasttexture/providers/catalog.py`) drives the API, CLI and web UI. Keys are configured in `~/.fasttexture/.env` or **Settings → Integrations & local settings** (write-only).
+
+* **`openai`** — `OPENAI_API_KEY`; `POST https://api.openai.com/v1/images/edits` with model `gpt-image-1` (override `FASTTEXTURE_OPENAI_MODEL` / `FASTTEXTURE_OPENAI_BASE_URL`).
+* **`openrouter`** — `OPENROUTER_API_KEY`; `POST https://openrouter.ai/api/v1/chat/completions` with image output (`modalities: ["image","text"]`), `data:` reference images. Pick a model with `FASTTEXTURE_OPENROUTER_MODEL`.
+* **`fal` / `fal_kontext` / `fal_seedream`** — `FAL_KEY` (shared with PATINA PBR); fal queue image-edit models (`fal-ai/nano-banana/edit`, `fal-ai/flux-pro/kontext`, `fal-ai/bytedance/seedream/v4/edit`). Override models with `FASTTEXTURE_FAL_IMAGE_MODEL`, `FASTTEXTURE_FAL_KONTEXT_MODEL`, `FASTTEXTURE_FAL_SEEDREAM_MODEL`.
+* **`custom`** — any OpenAI-compatible endpoint: `FASTTEXTURE_CUSTOM_API_KEY`, `FASTTEXTURE_CUSTOM_BASE_URL` (HTTPS; plain HTTP only for localhost proxies), `FASTTEXTURE_CUSTOM_MODEL`, `FASTTEXTURE_CUSTOM_MODE` (`openai_images` or `openai_chat`).
+
+When a provider accepts fewer reference images than the pipeline sends (e.g. a single-reference model), the pipeline composes the references into a labelled reference sheet (clay geometry panel + style/look panel) and appends layout instructions to the prompt. FastTexture never falls back to another provider automatically for these providers — images go only to the provider you selected.
+
+Custom endpoint URLs are validated (HTTPS or localhost HTTP, no embedded credentials/query, no link-local/metadata addresses), result URLs are fetched only over HTTPS from public hosts with a size cap, and provider errors redact the API key even if a relay echoes it.
+
 ## Hosted PBR (`fal_patina`)
 
 ```text

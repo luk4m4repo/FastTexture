@@ -153,7 +153,7 @@ class RunStore:
                 "accepted": sum(1 for v in doc.views if v.status == ViewStatus.ACCEPTED),
                 "pending": sum(1 for v in doc.views if v.status in {ViewStatus.PENDING, ViewStatus.STALE}),
             }
-            node.provider = doc.settings.provider.value
+            node.provider = doc.settings.provider
             node.cost = round(sum(v.cost_usd for v in doc.views), 4)
             node.artifacts = [v.generated for v in doc.views if v.generated]
         elif node.id == "registration":
@@ -190,7 +190,7 @@ class RunStore:
                 node.status = NodeStatus.DONE if node.status == NodeStatus.PENDING and doc.state not in {RunState.BAKE} else node.status
         elif node.id == "style_draft":
             node.artifacts = [doc.style_sheet] if doc.style_sheet else []
-            node.provider = doc.settings.provider.value
+            node.provider = doc.settings.provider
         elif node.id == "coverage_repair" and doc.coverage:
             node.params = doc.coverage.model_dump()
             node.artifacts = [doc.coverage.report_path] if doc.coverage.report_path else []
@@ -233,7 +233,7 @@ class RunStore:
             f"- **State:** `{doc.state.value}`",
             f"- **Asset:** {doc.asset.name} ({doc.asset.triangle_count} tris, "
             f"{'UVs ok' if doc.asset.uv_present else 'NO UVs'})",
-            f"- **Provider:** {doc.settings.provider.value} / PBR: {doc.settings.pbr_provider.value}",
+            f"- **Provider:** {doc.settings.provider} / PBR: {doc.settings.pbr_provider.value}",
             f"- **Budget:** {doc.budget.paid_calls}/{doc.budget.max_paid_calls} paid calls, "
             f"${doc.budget.cost_usd:.3f}/${doc.budget.max_cost_usd:.2f}",
             "",
@@ -285,7 +285,7 @@ def derive_next_action(doc: RunDoc) -> str:
     if s == RunState.PREPARE:
         return "Run `fasttexture next` to render clay views and plan cameras (free)."
     if s == RunState.STYLE_DRAFT:
-        if doc.settings.provider.value == "web_manual":
+        if doc.settings.provider == "web_manual":
             return "Manual web mode: fill the job folders under web_jobs/ then `fasttexture import-web`."
         if not doc.style_sheet:
             return "Next: generate the style look sheet — 1 image (look reference for every view)."
@@ -296,7 +296,7 @@ def derive_next_action(doc: RunDoc) -> str:
     if s == RunState.VIEWS:
         pending = [v for v in doc.views if v.status in {ViewStatus.PENDING, ViewStatus.STALE, ViewStatus.FAILED}]
         if pending:
-            if doc.settings.provider.value == "web_manual":
+            if doc.settings.provider == "web_manual":
                 return f"Manual web mode: complete pending web_jobs ({len(pending)} view(s) left), then import-web, then next."
             return (f"Next generates all {len(pending)} remaining view(s) in one batch — "
                     "review the set afterwards and Retry any you dislike.")

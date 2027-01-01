@@ -1,12 +1,20 @@
 import { create } from 'zustand';
 import { api, normalizeProviders, normalizeRuns } from './api';
-import type { HealthInfo, LogEntryLike, ProvidersStatus, Run, Toast } from './types';
+import type {
+  HealthInfo,
+  LogEntryLike,
+  ProviderInfo,
+  ProvidersStatus,
+  Run,
+  Toast,
+} from './types';
 import { canonicalStatus } from './util';
 
 interface AppState {
   // meta
   providers: ProvidersStatus | null;
   providerFlags: Record<string, boolean>;
+  providerCatalog: ProviderInfo[];
   health: HealthInfo | null;
   metaError: string | null;
 
@@ -67,6 +75,7 @@ let toastSeq = 0;
 export const useStore = create<AppState>((set, get) => ({
   providers: null,
   providerFlags: {},
+  providerCatalog: [],
   health: null,
   metaError: null,
 
@@ -90,14 +99,18 @@ export const useStore = create<AppState>((set, get) => ({
   liveEvents: [],
 
   loadMeta: async () => {
-    const [providersRes, healthRes] = await Promise.allSettled([
+    const [providersRes, catalogRes, healthRes] = await Promise.allSettled([
       api.providers(),
+      api.providerCatalog(),
       api.health(),
     ]);
     const patch: Partial<AppState> = {};
     if (providersRes.status === 'fulfilled') {
       patch.providers = providersRes.value;
       patch.providerFlags = normalizeProviders(providersRes.value);
+    }
+    if (catalogRes.status === 'fulfilled') {
+      patch.providerCatalog = catalogRes.value.image ?? [];
     }
     if (healthRes.status === 'fulfilled') {
       patch.health = healthRes.value;

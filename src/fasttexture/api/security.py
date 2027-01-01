@@ -90,7 +90,7 @@ def summarize_doc(doc: Any) -> dict[str, Any]:
         "status": doc.state.value,
         "state": doc.state.value,
         "name": doc.name,
-        "provider": doc.settings.provider.value,
+        "provider": doc.settings.provider,
         "pbr_provider": doc.settings.pbr_provider.value,
         "created_at": doc.created_at,
         "updated_at": doc.updated_at,
@@ -118,7 +118,7 @@ def serialize_run_doc(doc: Any, run_root: Path) -> dict[str, Any]:
     data = doc.model_dump(mode="json")
     data["id"] = doc.run_id
     data["status"] = doc.state.value
-    data["provider"] = doc.settings.provider.value
+    data["provider"] = doc.settings.provider
     data["pbr_provider"] = doc.settings.pbr_provider.value
     data["seed"] = doc.settings.seed
     data["references"] = list(doc.refs)

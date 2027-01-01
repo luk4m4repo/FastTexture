@@ -86,6 +86,10 @@ class ImageProvider(ABC):
     @abstractmethod
     def generate(self, req: ImageRequest) -> ImageResult: ...
 
+    def estimate_cost(self) -> float:
+        """Estimated USD cost of one call (used for budget checks)."""
+        return cost_per_image() if self.paid else 0.0
+
 
 class PBRProvider(ABC):
     name: str = "base"
@@ -188,26 +192,36 @@ def extract_images(payload: Any) -> list[tuple[bytes, str]]:
     return out
 
 
-def http_error(provider: str, exc: Exception, *, url: str = "") -> ProviderError:
-    """Convert an httpx failure into a sanitized ProviderError."""
+def http_error(provider: str, exc: Exception, *, url: str = "", secret: str = "") -> ProviderError:
+    """Convert an httpx failure into a sanitized ProviderError.
+
+    ``secret`` is an exact credential value to redact in addition to the
+    pattern-based sanitization (some relays echo the presented key in errors).
+    """
+    def _clean(text: Any) -> str:
+        s = "" if text is None else str(text)
+        if secret:
+            s = s.replace(secret, "[redacted]")
+        return sanitize(s)
+
     try:
         import httpx
     except ImportError:  # pragma: no cover
-        return ProviderError(f"{provider}: {exc}", provider=provider, retryable=True)
+        return ProviderError(f"{provider}: {_clean(exc)}", provider=provider, retryable=True)
 
     if isinstance(exc, httpx.TimeoutException):
         return ProviderError(f"{provider}: request timed out", provider=provider, retryable=True)
     if isinstance(exc, httpx.HTTPStatusError):
         resp = exc.response
-        body = sanitize(resp.text)[:300]
+        body = _clean(resp.text)[:300]
         retryable = resp.status_code in {408, 429, 500, 502, 503, 504}
         return ProviderError(
             f"{provider}: HTTP {resp.status_code} — {body}", provider=provider, retryable=retryable,
         )
     if isinstance(exc, httpx.HTTPError):
-        return ProviderError(f"{provider}: {type(exc).__name__} — {sanitize(exc)}",
+        return ProviderError(f"{provider}: {type(exc).__name__} — {_clean(exc)}",
                              provider=provider, retryable=True)
-    return ProviderError(f"{provider}: {sanitize(exc)}", provider=provider, retryable=False)
+    return ProviderError(f"{provider}: {_clean(exc)}", provider=provider, retryable=False)
 
 
 class ProviderCall:

@@ -329,7 +329,7 @@ def _index_html(doc: RunDoc, cleaned: dict[str, Any], run_root: Path) -> str:
 <header>
   <h1>{_e(doc.name or doc.run_id)}</h1>
   <div class="meta">run <code>{_e(doc.run_id)}</code> · state <code>{_e(doc.state.value)}</code>
-   · exported {_now()} · providers { _e(doc.settings.provider.value) } / { _e(doc.settings.pbr_provider.value) }
+   · exported {_now()} · providers { _e(doc.settings.provider) } / { _e(doc.settings.pbr_provider.value) }
    · { _e(doc.budget.paid_calls) } paid calls</div>
 </header>
 <main>

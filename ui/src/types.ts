@@ -141,6 +141,37 @@ export interface Run {
 
 export type ProvidersStatus = Record<string, unknown>;
 
+export interface ProviderInfo {
+  id: string;
+  label: string;
+  kind: string;
+  env_key?: string;
+  key_field?: string;
+  key_configured?: boolean;
+  available: boolean;
+  model?: string;
+  default_model?: string;
+  base_url?: string;
+  max_refs?: number;
+  paid?: boolean;
+  notes?: string;
+  privacy_note?: string;
+  custom?: boolean;
+}
+
+export interface ProviderKeyField {
+  field: string;
+  env_key: string;
+  labels: string[];
+  configured: boolean;
+}
+
+export interface ProvidersCatalogData {
+  image: ProviderInfo[];
+  pbr: Array<{ id: string; label: string; paid?: boolean }>;
+  key_fields: ProviderKeyField[];
+}
+
 export interface AppSettingsData {
   workspace: string;
   default_workspace?: string;
@@ -155,6 +186,16 @@ export interface AppSettingsData {
     opencode: boolean;
     gemini: boolean;
     fal: boolean;
+    openai?: boolean;
+    openrouter?: boolean;
+    custom?: boolean;
+    [key: string]: boolean | undefined;
+  };
+  key_fields?: ProviderKeyField[];
+  custom_provider?: {
+    base_url: string;
+    model: string;
+    mode: string;
   };
   restart_supported: boolean;
   updated?: string[];

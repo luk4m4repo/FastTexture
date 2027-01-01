@@ -703,6 +703,17 @@ export default function Inspector({ run }: Props) {
   const saveArtDirection = useStore((s) => s.saveArtDirection);
   const saveSettings = useStore((s) => s.saveSettings);
   const runAction = useStore((s) => s.runAction);
+  const providerCatalog = useStore((s) => s.providerCatalog);
+  const providerOptions: Array<{ id: string; label: string; available?: boolean; privacy_note?: string }> =
+    providerCatalog.length > 0
+      ? providerCatalog
+      : [
+          { id: 'opencode', label: 'opencode', available: true },
+          { id: 'gemini', label: 'gemini', available: true },
+          { id: 'web_manual', label: 'web (manual queue)', available: true },
+          { id: 'demo', label: 'demo', available: true },
+        ];
+  const selectedProviderInfo = providerOptions.find((p) => p.id === provider);
   const navigate = useNavigate();
   const [busy, withBusy] = useBusy();
 
@@ -985,8 +996,11 @@ export default function Inspector({ run }: Props) {
               value={provider}
               onChange={(e) => setProvider(e.target.value)}
             >
-              {['opencode', 'gemini', 'web', 'demo'].map((p) => (
-                <option key={p} value={p}>{p}</option>
+              {providerOptions.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                  {p.available === false ? ' (not configured)' : ''}
+                </option>
               ))}
             </select>
           </div>
@@ -1030,6 +1044,7 @@ export default function Inspector({ run }: Props) {
         <span className="field-hint">
           Budget used: {paidCallsNow ?? '—'} / {maxCallsNow || '—'} paid calls · Provider changes
           after generation may stale outputs.
+          {selectedProviderInfo?.privacy_note ? ` ${selectedProviderInfo.privacy_note}` : ''}
         </span>
       </Section>
         </>

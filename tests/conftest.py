@@ -14,6 +14,28 @@ if str(SRC) not in sys.path:
 from fasttexture.core.schemas import BakeSettings, RunSettings  # noqa: E402
 from fasttexture.core.workspace import ensure_workspace  # noqa: E402
 
+_RESTORE_ENV = (
+    "GEMINI_API_KEY", "OPENCODE_API_KEY", "FAL_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
+    "FASTTEXTURE_CUSTOM_API_KEY", "FASTTEXTURE_CUSTOM_BASE_URL", "FASTTEXTURE_CUSTOM_MODEL",
+    "FASTTEXTURE_CUSTOM_MODE", "FASTTEXTURE_API_TOKEN", "FASTTEXTURE_ENV_FILE",
+    "FASTTEXTURE_HOME", "FASTTEXTURE_WORKSPACE", "FASTTEXTURE_BLENDER",
+)
+
+
+@pytest.fixture(autouse=True)
+def _restore_provider_env():
+    """Provider/settings tests mutate os.environ directly (as the app does at
+    runtime); snapshot and restore so tests never leak configuration."""
+    import os
+
+    saved = {k: os.environ.get(k) for k in _RESTORE_ENV}
+    yield
+    for k, v in saved.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
 
 @pytest.fixture()
 def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -21,6 +43,9 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ws = tmp_path / "ws"
     monkeypatch.setenv("FASTTEXTURE_WORKSPACE", str(ws))
     for key in ("GEMINI_API_KEY", "OPENCODE_API_KEY", "FAL_KEY",
+                "OPENAI_API_KEY", "OPENROUTER_API_KEY",
+                "FASTTEXTURE_CUSTOM_API_KEY", "FASTTEXTURE_CUSTOM_BASE_URL",
+                "FASTTEXTURE_CUSTOM_MODEL", "FASTTEXTURE_CUSTOM_MODE",
                 "FASTTEXTURE_API_TOKEN"):
         monkeypatch.delenv(key, raising=False)
     return ensure_workspace(ws)

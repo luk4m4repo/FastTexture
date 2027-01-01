@@ -65,7 +65,7 @@ def run_pbr_for_view(store, doc: RunDoc, view: ViewRecord, *, force: bool = Fals
         guide_paths=guides,
         materials=materials,
         seed=doc.settings.seed,
-        meta={"image_provider": doc.settings.provider.value, "run_id": doc.run_id,
+        meta={"image_provider": doc.settings.provider, "run_id": doc.run_id,
               "pbr_maps": list(doc.settings.pbr_maps)},
     )
 

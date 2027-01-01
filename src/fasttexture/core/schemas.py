@@ -128,7 +128,7 @@ class BakeSettings(BaseModel):
 class RunSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider: ImageProviderName = ImageProviderName.DEMO
+    provider: str = "demo"                 # catalog provider id (see providers/catalog.py)
     pbr_provider: PBRProviderName = PBRProviderName.DERIVED
     pbr_maps: list[str] = Field(
         default_factory=lambda: ["roughness", "metallic", "normal", "ao"]

@@ -64,9 +64,10 @@ export default function Settings() {
 
   const [appCfg, setAppCfg] = useState<AppSettingsData | null>(null);
   const [blenderPath, setBlenderPath] = useState('');
-  const [opencodeKey, setOpencodeKey] = useState('');
-  const [geminiKey, setGeminiKey] = useState('');
-  const [falKey, setFalKey] = useState('');
+  const [keyValues, setKeyValues] = useState<Record<string, string>>({});
+  const [customBaseUrl, setCustomBaseUrl] = useState('');
+  const [customModel, setCustomModel] = useState('');
+  const [customMode, setCustomMode] = useState('openai_images');
   const [workspacePath, setWorkspacePath] = useState('');
   const [migrateWorkspace, setMigrateWorkspace] = useState(true);
   const [savingWorkspace, setSavingWorkspace] = useState(false);
@@ -82,6 +83,9 @@ export default function Settings() {
       setAppCfg(cfg);
       setBlenderPath(cfg.blender_path ?? '');
       setWorkspacePath(cfg.workspace ?? '');
+      setCustomBaseUrl(cfg.custom_provider?.base_url ?? '');
+      setCustomModel(cfg.custom_provider?.model ?? '');
+      setCustomMode(cfg.custom_provider?.mode ?? 'openai_images');
       setCfgError(null);
     } catch (err) {
       setCfgError(err instanceof Error ? err.message : String(err));
@@ -97,16 +101,22 @@ export default function Settings() {
     setSavingCfg(true);
     setCfgError(null);
     try {
-      const body: Record<string, unknown> = { blender_path: blenderPath };
-      if (opencodeKey.trim()) body.opencode_api_key = opencodeKey.trim();
-      if (geminiKey.trim()) body.gemini_api_key = geminiKey.trim();
-      if (falKey.trim()) body.fal_api_key = falKey.trim();
+      const body: Record<string, unknown> = {
+        blender_path: blenderPath,
+        custom_base_url: customBaseUrl.trim(),
+        custom_model: customModel.trim(),
+        custom_mode: customMode,
+      };
+      for (const [field, value] of Object.entries(keyValues)) {
+        if (value.trim()) body[field] = value.trim();
+      }
       const cfg = await api.saveAppSettings(body);
       setAppCfg(cfg);
       setBlenderPath(cfg.blender_path ?? '');
-      setOpencodeKey('');
-      setGeminiKey('');
-      setFalKey('');
+      setCustomBaseUrl(cfg.custom_provider?.base_url ?? '');
+      setCustomModel(cfg.custom_provider?.model ?? '');
+      setCustomMode(cfg.custom_provider?.mode ?? 'openai_images');
+      setKeyValues({});
       pushToast('success', 'Integration settings saved.');
       await loadMeta();
     } catch (err) {
@@ -326,67 +336,88 @@ export default function Settings() {
             </span>
           </div>
 
-          <div className="field">
-            <label className="field-label" htmlFor="cfg-opencode">
-              OpenCode API key (Nano Banana 3 image provider)
-            </label>
-            <input
-              id="cfg-opencode"
-              className="input"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              value={opencodeKey}
-              onChange={(e) => setOpencodeKey(e.target.value)}
-              placeholder={
-                appCfg?.keys_configured.opencode
-                  ? 'Configured — leave blank to keep current key'
-                  : 'oc_sk_…'
-              }
-              disabled={savingCfg}
-            />
-          </div>
+          {(appCfg?.key_fields ?? [
+            { field: 'opencode_api_key', env_key: 'OPENCODE_API_KEY', labels: ['OpenCode'], configured: false },
+            { field: 'gemini_api_key', env_key: 'GEMINI_API_KEY', labels: ['Gemini'], configured: false },
+            { field: 'fal_api_key', env_key: 'FAL_KEY', labels: ['fal.ai'], configured: false },
+          ]).map((kf) => {
+            const multi = kf.labels.length > 1 ? ` (+${kf.labels.length - 1} more provider${kf.labels.length > 2 ? 's' : ''})` : '';
+            return (
+              <div className="field" key={kf.field}>
+                <label className="field-label" htmlFor={`cfg-${kf.field}`}>
+                  {kf.labels[0] ?? kf.field}
+                  {multi} — API key <code>{kf.env_key}</code>
+                </label>
+                <input
+                  id={`cfg-${kf.field}`}
+                  className="input"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={keyValues[kf.field] ?? ''}
+                  onChange={(e) =>
+                    setKeyValues((cur) => ({ ...cur, [kf.field]: e.target.value }))
+                  }
+                  placeholder={
+                    kf.configured
+                      ? 'Configured — leave blank to keep current key'
+                      : `Paste ${kf.env_key}`
+                  }
+                  disabled={savingCfg}
+                />
+              </div>
+            );
+          })}
 
           <div className="field">
-            <label className="field-label" htmlFor="cfg-gemini">
-              Gemini API key (direct Nano Banana 3 provider)
+            <label className="field-label" htmlFor="cfg-custom-base">
+              Custom provider — base URL (OpenAI-compatible endpoint)
             </label>
             <input
-              id="cfg-gemini"
-              className="input"
-              type="password"
-              autoComplete="off"
+              id="cfg-custom-base"
+              className="input mono"
+              value={customBaseUrl}
+              onChange={(e) => setCustomBaseUrl(e.target.value)}
+              placeholder="https://api.example.com/v1  (or http://localhost:20128/v1)"
               spellCheck={false}
-              value={geminiKey}
-              onChange={(e) => setGeminiKey(e.target.value)}
-              placeholder={
-                appCfg?.keys_configured.gemini
-                  ? 'Configured — leave blank to keep current key'
-                  : 'AI Studio API key'
-              }
               disabled={savingCfg}
             />
+            <span className="field-hint">
+              HTTPS required (plain http only for localhost proxies). Images are sent only to
+              this endpoint; the key is the custom API key above.
+            </span>
           </div>
 
-          <div className="field">
-            <label className="field-label" htmlFor="cfg-fal">
-              fal.ai API key (optional hosted PATINA PBR)
-            </label>
-            <input
-              id="cfg-fal"
-              className="input"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              value={falKey}
-              onChange={(e) => setFalKey(e.target.value)}
-              placeholder={
-                appCfg?.keys_configured.fal
-                  ? 'Configured — leave blank to keep current key'
-                  : 'FAL_KEY (optional)'
-              }
-              disabled={savingCfg}
-            />
+          <div className="field-row">
+            <div className="field">
+              <label className="field-label" htmlFor="cfg-custom-model">
+                Custom provider — model
+              </label>
+              <input
+                id="cfg-custom-model"
+                className="input mono"
+                value={customModel}
+                onChange={(e) => setCustomModel(e.target.value)}
+                placeholder="vendor/image-model"
+                spellCheck={false}
+                disabled={savingCfg}
+              />
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="cfg-custom-mode">
+                Custom provider — protocol
+              </label>
+              <select
+                id="cfg-custom-mode"
+                className="input"
+                value={customMode}
+                onChange={(e) => setCustomMode(e.target.value)}
+                disabled={savingCfg}
+              >
+                <option value="openai_images">OpenAI Images edits (/images/edits)</option>
+                <option value="openai_chat">Chat completions with image output</option>
+              </select>
+            </div>
           </div>
         </div>
 

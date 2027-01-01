@@ -83,6 +83,8 @@ notepad "$HOME\.fasttexture\.env"
 ```dotenv
 OPENCODE_API_KEY=...
 GEMINI_API_KEY=...
+OPENAI_API_KEY=...
+OPENROUTER_API_KEY=...
 FAL_KEY=...
 ```
 
@@ -92,11 +94,17 @@ Precedence: explicit `FASTTEXTURE_ENV_FILE`, launch-directory `.env`, `FASTTEXTU
 |---|---|---|
 | `opencode` | Nano Banana 3 image generation through OpenCode | `OPENCODE_API_KEY` |
 | `gemini` | Nano Banana 3 through direct Gemini API | `GEMINI_API_KEY` |
-| `web` / `web_manual` | Operator-assisted Gemini web queue | No key, no paid API calls |
+| `openai` | OpenAI Images edits (`/images/edits`, default `gpt-image-1`) | `OPENAI_API_KEY` |
+| `openrouter` | OpenRouter image chat models (configurable model) | `OPENROUTER_API_KEY` |
+| `fal` / `fal_kontext` / `fal_seedream` | fal.ai image-edit models (Nano Banana Edit, FLUX.1 Kontext, Seedream v4 Edit) | `FAL_KEY` |
+| `custom` | Any OpenAI-compatible endpoint (Images edits or chat image protocol), base URL + model set in Settings | `FASTTEXTURE_CUSTOM_API_KEY` |
+| `web_manual` (alias `web`) | Operator-assisted Gemini web queue | No key, no paid API calls |
 | `fal` (PBR) | Hosted PATINA image-to-PBR maps (paid per view) | `FAL_KEY` |
 | `image` (PBR) | Image provider generates a PBR sheet per view | uses active image provider key |
 | `derived` (PBR) | Deterministic local PBR fallback | No credentials; always available |
 | `demo` | Offline bundled Spaceship replay / synthetic test provider | No credentials; paid calls = 0 |
+
+Providers with a single-reference limit (e.g. FLUX Kontext, custom endpoints) automatically receive one labelled reference sheet combining the clay geometry guide and the style reference, with matching prompt instructions. Model overrides use `FASTTEXTURE_<PROVIDER>_MODEL` / `_BASE_URL` env vars; the custom endpoint URL must be HTTPS (plain HTTP is accepted only for localhost proxies like `http://localhost:20128/v1`).
 
 ### 3. Usage: The Web Workbench
 
@@ -162,7 +170,6 @@ uv run pytest
 
 ### Current limitations
 
-* Providers were setup for my personal usecase, but broader API key acceptance is on the way.
 * Built-in upscaling to 4K/8K is not implemented yet; bake atlas default is 1024² (source views are 1024²). A lightweight Real-ESRGAN + deterministic data-map upscaler is planned.
 * USD point-instancers / instanced prototypes are not expanded.
 * Neural/AI PBR is an estimate; cloud PBR (image/fal) requires review in PBR Acceptance, and derived fallbacks cover missing channels.
@@ -185,4 +192,4 @@ FastTexture builds on several open-source projects. Thanks to their authors:
 * **xatlas** — automatic UV atlas generation for meshes without UVs (MIT).
 * **trimesh** — mesh utilities used in tests and tooling (MIT).
 * **FastAPI**, **Three.js** and the other Python/JS dependencies listed in `pyproject.toml` and `ui/package.json`.
-* Optional cloud providers: OpenCode / Gemini image models (Nano Banana 3) and fal PATINA — usage is governed by their own terms and billing.
+* Optional cloud providers: OpenCode / Gemini / OpenAI / OpenRouter / fal.ai image models (Nano Banana, gpt-image, FLUX, Seedream, PATINA) — usage is governed by their own terms and billing.

@@ -75,30 +75,26 @@ def build_pbr_sheet_prompt(selected: list[str]) -> str:
 
 
 class ImageAiPBR(PBRProvider):
-    """Use the run's image provider (OpenCode/Gemini) to synthesise PBR maps."""
+    """Use the run's image provider (any paid API provider) to synthesise PBR maps."""
 
     name = "image"
     paid = True
 
     def available(self) -> bool:
-        from ..registry import get_image_provider
+        from ..catalog import IMAGE_SPECS, provider_available
 
-        for name in ("opencode", "gemini"):
-            try:
-                if get_image_provider(name).available():
-                    return True
-            except Exception:
-                continue
-        return False
+        return any(provider_available(spec) for spec in IMAGE_SPECS if spec.paid)
 
     def generate(self, req: PBRRequest) -> PBRResult:
+        from ..catalog import get_spec
         from ..registry import get_image_provider
 
         provider_name = str(req.meta.get("image_provider", "opencode"))
-        if provider_name not in {"opencode", "gemini"}:
+        spec = get_spec(provider_name)
+        if spec is None or not spec.paid:
             raise ProviderError(
-                f"image PBR needs an API image provider (opencode or gemini); "
-                f"run provider is {provider_name!r}",
+                f"image PBR needs a paid API image provider (gemini, opencode, openai, "
+                f"openrouter, fal, custom); run provider is {provider_name!r}",
                 provider=self.name,
             )
         provider = get_image_provider(provider_name)

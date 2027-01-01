@@ -95,6 +95,12 @@ class AppSettingsBody(BaseModel):
     opencode_api_key: str | None = None
     gemini_api_key: str | None = None
     fal_api_key: str | None = None
+    openai_api_key: str | None = None
+    openrouter_api_key: str | None = None
+    custom_api_key: str | None = None
+    custom_base_url: str | None = None
+    custom_model: str | None = None
+    custom_mode: str | None = None
     workspace_dir: str | None = None
     migrate_workspace: bool | None = None
 
@@ -128,6 +134,12 @@ def create_app() -> FastAPI:
     async def health() -> dict[str, Any]:
         return {"status": "ok", "version": __version__, "service": "fasttexture",
                 "instance_id": _INSTANCE_ID}
+
+    @app.get("/api/providers/catalog")
+    async def get_providers_catalog() -> dict[str, Any]:
+        from ..providers.registry import provider_catalog
+
+        return provider_catalog()
 
     @app.get("/api/views/catalog")
     async def get_view_catalog() -> dict[str, Any]:

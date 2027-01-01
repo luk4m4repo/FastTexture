@@ -26,7 +26,6 @@ from ..core.errors import (
 from ..core.hashing import content_hash, file_hash
 from ..core.runstore import RunStore, new_run_id, now_iso, slugify
 from ..core.schemas import (
-    ImageProviderName,
     PBRProviderName,
     RegistrationResult,
     RunDoc,
@@ -45,19 +44,25 @@ from ..core.workspace import (
     sanitize_filename,
 )
 from ..providers.base import ImageRequest, ImageResult, cost_per_image
-from ..providers.registry import get_image_provider
+from ..providers.registry import get_image_provider, get_provider_spec
 from . import packaging, prompts, webjobs
 from . import share as share_mod
 from .pbr_stage import run_pbr_for_view
 from .registration import register_view
 
-# providers tried in order when the configured one fails (every fallback logged)
+# providers tried in order when the configured one fails (every fallback logged).
+# Providers not listed here never fall back to another provider (privacy: images
+# are only sent to the provider the operator selected).
 _PROVIDER_CHAIN: dict[str, list[str]] = {
     "gemini": ["gemini", "opencode", "web_manual"],
     "opencode": ["opencode", "web_manual"],
     "web_manual": ["web_manual"],
     "demo": ["demo"],
 }
+
+
+def _provider_chain(name: str) -> list[str]:
+    return _PROVIDER_CHAIN.get(name, [name])
 
 
 def _now() -> str:
@@ -67,14 +72,16 @@ def _now() -> str:
 # --------------------------------------------------------------------------- #
 # run creation
 # --------------------------------------------------------------------------- #
-def _image_provider_enum(name: str) -> ImageProviderName:
-    """Accept the public `web` alias as well as the internal `web_manual` name."""
-    if name == "web":
-        name = "web_manual"
-    try:
-        return ImageProviderName(name)
-    except ValueError as exc:
-        raise ValidationError(f"unknown image provider: {name!r}") from exc
+def _image_provider_name(name: str) -> str:
+    """Accept the public `web` alias; validate against the provider catalog."""
+    from ..providers.catalog import canonical_image_provider, image_provider_ids
+
+    key = "web_manual" if name == "web" else str(name)
+    canonical = canonical_image_provider(key)
+    if not canonical:
+        raise ValidationError(
+            f"unknown image provider: {name!r} (choose from {', '.join(image_provider_ids())})")
+    return canonical
 
 
 def create_run(
@@ -97,7 +104,7 @@ def create_run(
     """Create a new run folder and its versioned run.json (state=intake)."""
     ws = ensure_workspace(root)
     try:
-        _image_provider_enum(provider)
+        _image_provider_name(provider)
     except ValueError as exc:
         raise ValidationError(f"unknown image provider: {provider!r}") from exc
     try:
@@ -155,7 +162,7 @@ def create_run(
 
     if settings is None:
         settings = RunSettings(
-            provider=_image_provider_enum(provider),
+            provider=_image_provider_name(provider),
             pbr_provider=PBRProviderName(pbr_provider),
             seed=seed,
             views=views if views in (6, 10) else 10,
@@ -163,7 +170,7 @@ def create_run(
             style_review=not auto_approve,
         )
     else:
-        settings.provider = _image_provider_enum(provider)
+        settings.provider = _image_provider_name(provider)
         settings.auto_approve = auto_approve
     if view_names is not None:
         selected = normalize_views(list(view_names))
@@ -196,7 +203,7 @@ def create_run(
             json.dumps({"sample": sample}), encoding="utf-8")
 
     store = RunStore(run_id, ws)
-    store.log(doc, f"run created (provider={settings.provider.value}, "
+    store.log(doc, f"run created (provider={settings.provider}, "
                    f"pbr={settings.pbr_provider.value}, views={settings.views})")
     store.rebuild_nodes(doc)
     store.save(doc, emit=True)
@@ -394,7 +401,7 @@ class RunController:
         return self._views_unit(doc)
 
     def _gen_style_sheet(self, doc: RunDoc) -> str:
-        self.store.log(doc, f"Requesting style sheet from {doc.settings.provider.value}…")
+        self.store.log(doc, f"Requesting style sheet from {doc.settings.provider}…")
         art = prompts.read_art_direction(self.dir, doc.art_direction_path)
         names = [v.name for v in doc.views]
         prompt = prompts.style_sheet_prompt(art, names, cols=3 if len(names) <= 6 else 5)
@@ -422,7 +429,7 @@ class RunController:
             self.store.log(doc, outcome["message"])
             return outcome["message"]
         if outcome["status"] == "failed":
-            raise ProviderError(outcome["message"], provider=doc.settings.provider.value)
+            raise ProviderError(outcome["message"], provider=doc.settings.provider)
         doc.style_sheet = outcome["path"]
         node = doc.node("style_draft")
         if node:
@@ -554,7 +561,7 @@ class RunController:
                 "palette": self._material_palette()}
         view.status = ViewStatus.GENERATING
         self.store.log(doc, f"Requesting view '{view.name}' ({role}) from "
-                            f"{doc.settings.provider.value}…")
+                            f"{doc.settings.provider}…")
         outcome = self._generate_image(doc, kind="view", view_name=view.name,
                                        prompt=prompt, refs=refs, meta=meta,
                                        view=view)
@@ -566,7 +573,7 @@ class RunController:
             view.status = ViewStatus.FAILED
             view.error = outcome["message"]
             raise ProviderError(f"view {view.name}: {outcome['message']}",
-                                provider=doc.settings.provider.value)
+                                provider=doc.settings.provider)
         view.generated = outcome["path"]
         view.version = outcome["version"]
         view.provider = outcome["provider"]
@@ -884,7 +891,7 @@ class RunController:
 
     # ---- web jobs --------------------------------------------------------- #
     def _web_jobs(self, doc: RunDoc) -> str:
-        if doc.settings.provider != ImageProviderName.WEB_MANUAL:
+        if doc.settings.provider != "web_manual":
             raise StateError("web_jobs only applies to the web_manual provider")
         # ensure the next unit's job folder exists (idempotent)
         if doc.state == RunState.STYLE_DRAFT:
@@ -928,7 +935,7 @@ class RunController:
         changed: list[str] = []
         stale: list[str] = []
         if "provider" in payload and payload["provider"] is not None:
-            new = _image_provider_enum(payload["provider"])
+            new = _image_provider_name(payload["provider"])
             if new != doc.settings.provider:
                 doc.settings.provider = new
                 changed.append("provider")
@@ -1227,13 +1234,23 @@ class RunController:
         if kind == "style_sheet" and doc.node("style_draft"):
             nonce = int(doc.node("style_draft").params.get("nonce", 0))
 
+        chain = _provider_chain(doc.settings.provider)
+        spec = get_provider_spec(chain[0]) if chain else None
+        max_refs = int(spec.max_refs) if spec is not None else 0
+        if max_refs > 0 and refs and len(refs) > max_refs:
+            from .ref_fit import fit_refs_for_provider
+
+            refs, prompt = fit_refs_for_provider(
+                kind=kind, view=view_name, prompt=prompt, refs=refs,
+                max_refs=max_refs, run_root=run_root,
+            )
+
         ref_hashes = []
         for r in refs:
             try:
                 ref_hashes.append(file_hash(r))
             except OSError:
                 ref_hashes.append(str(r))
-        chain = _PROVIDER_CHAIN.get(doc.settings.provider.value, [doc.settings.provider.value])
 
         key = content_hash({
             "kind": kind, "view": view_name, "prompt": prompt, "refs": ref_hashes,
@@ -1287,9 +1304,12 @@ class RunController:
                                                      and provider_name == chain[0])
                             else get_image_provider(provider_name))
                 if not provider.available():
-                    raise ProviderError(f"{provider_name}: not available", provider=provider_name)
+                    from ..providers.catalog import unavailable_message
+
+                    raise ProviderError(unavailable_message(provider_name), provider=provider_name)
                 paid = bool(getattr(provider, "paid", False))
-                cost = cost_per_image() if paid else 0.0
+                estimator = getattr(provider, "estimate_cost", None)
+                cost = (float(estimator()) if callable(estimator) else cost_per_image()) if paid else 0.0
                 budgets.check(doc, paid=paid, cost=cost)
                 req = ImageRequest(
                     prompt=prompt, refs=refs, seed=doc.settings.seed,

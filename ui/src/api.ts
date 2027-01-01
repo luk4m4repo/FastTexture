@@ -6,6 +6,8 @@ import type {
   AppSettingsData,
   GalleryItem,
   HealthInfo,
+  ProviderInfo,
+  ProvidersCatalogData,
   ProvidersStatus,
   Run,
   UploadDescriptor,
@@ -126,6 +128,8 @@ export const api = {
   health: () => request<HealthInfo>('/api/health'),
 
   providers: () => request<ProvidersStatus>('/api/providers/status'),
+
+  providerCatalog: () => request<ProvidersCatalogData>('/api/providers/catalog'),
 
   appSettings: () => request<AppSettingsData>('/api/settings'),
 

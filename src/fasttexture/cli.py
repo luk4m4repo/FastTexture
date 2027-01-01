@@ -342,8 +342,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--mesh", required=True, help="mesh file (.obj; workspace-relative or any path)")
     sp.add_argument("--ref", action="append", help="reference image (repeatable)")
     sp.add_argument("--refs-dir", help="folder of reference images (png/jpg/webp)")
-    sp.add_argument("--provider", default="demo",
-                    choices=["gemini", "opencode", "web", "web_manual", "demo"])
+    from .providers.catalog import IMAGE_SPECS
+
+    image_choices = [s.id for s in IMAGE_SPECS] + [a for s in IMAGE_SPECS for a in s.aliases]
+    sp.add_argument("--provider", default="demo", choices=image_choices)
     sp.add_argument("--pbr", default="derived", choices=["derived", "fal"])
     sp.add_argument("--views", type=int, default=10, choices=[6, 10])
     sp.add_argument("--view-names", default="",

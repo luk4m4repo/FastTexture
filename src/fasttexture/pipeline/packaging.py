@@ -95,7 +95,7 @@ def _manifest_text(doc: RunDoc, bake: Any, final_maps: dict[str, str]) -> str:
         f"observed {float(stats.get('observed_frac', 0)) * 100:.1f}%, "
         f"extrapolated {float(stats.get('extrapolated_frac', 0)) * 100:.1f}%",
         f"- Bake version: {bake.version} (re-bake free: `fasttexture bake {doc.run_id}`)",
-        f"- Providers: image={doc.settings.provider.value}, pbr={doc.settings.pbr_provider.value}",
+        f"- Providers: image={doc.settings.provider}, pbr={doc.settings.pbr_provider.value}",
         f"- Budget used: {doc.budget.paid_calls}/{doc.budget.max_paid_calls} paid calls, "
         f"${doc.budget.cost_usd:.3f}",
         "",

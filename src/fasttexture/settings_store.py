@@ -19,13 +19,19 @@ from .core.workspace import (
 )
 from .env import load_env
 from .geometry.fbx import ENV_BLENDER, blender_available
+from .providers.catalog import secret_key_fields
+from .providers.net import validate_base_url
 
-KEY_FIELDS: dict[str, str] = {
-    "opencode_api_key": "OPENCODE_API_KEY",
-    "gemini_api_key": "GEMINI_API_KEY",
-    "fal_api_key": "FAL_KEY",
+# Secret fields written to the local .env (blank input = keep existing key).
+KEY_FIELDS: dict[str, str] = secret_key_fields()
+# Non-secret configuration for the user-configured OpenAI-compatible provider.
+CUSTOM_CONFIG_FIELDS: dict[str, str] = {
+    "custom_base_url": "FASTTEXTURE_CUSTOM_BASE_URL",
+    "custom_model": "FASTTEXTURE_CUSTOM_MODEL",
+    "custom_mode": "FASTTEXTURE_CUSTOM_MODE",
 }
-_KNOWN_ENV = {ENV_BLENDER, *KEY_FIELDS.values()}
+CUSTOM_MODES = ("openai_images", "openai_chat")
+_KNOWN_ENV = {ENV_BLENDER, *KEY_FIELDS.values(), *CUSTOM_CONFIG_FIELDS.values()}
 
 
 def settings_env_path() -> Path:
@@ -45,6 +51,7 @@ def settings_env_path() -> Path:
 
 def read_public_settings() -> dict[str, Any]:
     """Return safe settings/status only — never credential values."""
+    from .providers.registry import public_key_fields
     from .restart import restart_supported
 
     blender = os.environ.get(ENV_BLENDER, "").strip()
@@ -62,6 +69,17 @@ def read_public_settings() -> dict[str, Any]:
             "opencode": bool(os.environ.get("OPENCODE_API_KEY")),
             "gemini": bool(os.environ.get("GEMINI_API_KEY")),
             "fal": bool(os.environ.get("FAL_KEY")),
+            "openai": bool(os.environ.get("OPENAI_API_KEY")),
+            "openrouter": bool(os.environ.get("OPENROUTER_API_KEY")),
+            "custom": bool(os.environ.get("FASTTEXTURE_CUSTOM_API_KEY")),
+        },
+        "key_fields": public_key_fields(),
+        "custom_provider": {
+            "base_url": os.environ.get("FASTTEXTURE_CUSTOM_BASE_URL", "").strip(),
+            "model": os.environ.get("FASTTEXTURE_CUSTOM_MODEL", "").strip(),
+            "mode": (os.environ.get("FASTTEXTURE_CUSTOM_MODE", "").strip().lower()
+                     if os.environ.get("FASTTEXTURE_CUSTOM_MODE", "").strip().lower() in CUSTOM_MODES
+                     else "openai_images"),
         },
         "restart_supported": restart_supported(),
     }
@@ -75,6 +93,19 @@ def _safe_key_value(name: str, value: str) -> str:
         raise ValidationError(f"{name} is too long")
     if any(ch.isspace() for ch in val) or "\x00" in val:
         raise ValidationError(f"{name} must not contain whitespace or control characters")
+    return val
+
+
+def _safe_model_value(value: str) -> str:
+    val = value.strip()
+    if not val:
+        return ""
+    if len(val) > 200:
+        raise ValidationError("custom model name is too long")
+    if any(ch.isspace() or ord(ch) < 32 for ch in val):
+        raise ValidationError("custom model name must not contain whitespace or control characters")
+    if not re.match(r"^[A-Za-z0-9._:/@\-\[\]]+$", val):
+        raise ValidationError("custom model name contains unsupported characters")
     return val
 
 
@@ -145,6 +176,20 @@ def update_settings(payload: dict[str, Any]) -> dict[str, Any]:
             val = _safe_key_value(field, str(payload[field]))
             if val:  # blank means "leave existing key unchanged"
                 updates[env_key] = val
+
+    if "custom_base_url" in payload and payload["custom_base_url"] is not None:
+        raw = str(payload["custom_base_url"]).strip()
+        updates[CUSTOM_CONFIG_FIELDS["custom_base_url"]] = (
+            validate_base_url(raw) if raw else None)
+    if "custom_model" in payload and payload["custom_model"] is not None:
+        raw = _safe_model_value(str(payload["custom_model"]))
+        updates[CUSTOM_CONFIG_FIELDS["custom_model"]] = raw or None
+    if "custom_mode" in payload and payload["custom_mode"] is not None:
+        mode = str(payload["custom_mode"]).strip().lower()
+        if mode not in CUSTOM_MODES:
+            raise ValidationError(
+                f"custom_mode must be one of {', '.join(CUSTOM_MODES)}")
+        updates[CUSTOM_CONFIG_FIELDS["custom_mode"]] = mode
 
     if updates:
         path = settings_env_path()

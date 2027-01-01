@@ -19,7 +19,12 @@ import {
   totalCost,
 } from '../util';
 
-const PROVIDER_OPTIONS = ['opencode', 'gemini', 'web', 'demo'] as const;
+const FALLBACK_PROVIDERS = [
+  { id: 'opencode', label: 'OpenCode — Nano Banana', available: true },
+  { id: 'gemini', label: 'Google Gemini — Nano Banana', available: true },
+  { id: 'web_manual', label: 'Gemini web — manual queue (free)', available: true },
+  { id: 'demo', label: 'Offline demo', available: true },
+];
 
 function runThumb(run: Run): string | undefined {
   const direct =
@@ -144,13 +149,14 @@ function RunCard({
 interface NewRunProps {
   open: boolean;
   onClose: () => void;
-  providerFlags: Record<string, boolean>;
 }
 
-function NewRunDialog({ open, onClose, providerFlags }: NewRunProps) {
+function NewRunDialog({ open, onClose }: NewRunProps) {
   const navigate = useNavigate();
   const pushToast = useStore((s) => s.pushToast);
   const loadRuns = useStore((s) => s.loadRuns);
+  const catalog = useStore((s) => s.providerCatalog);
+  const providerOptions = catalog.length > 0 ? catalog : FALLBACK_PROVIDERS;
 
   const [name, setName] = useState('');
   const [meshFiles, setMeshFiles] = useState<File[]>([]);
@@ -290,13 +296,18 @@ function NewRunDialog({ open, onClose, providerFlags }: NewRunProps) {
                 value={provider}
                 onChange={(e) => setProvider(e.target.value)}
               >
-                {PROVIDER_OPTIONS.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                    {providerFlags[p] === false ? '  (not configured)' : ''}
+                {providerOptions.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                    {p.available === false ? '  (not configured)' : ''}
                   </option>
                 ))}
               </select>
+              {(() => {
+                const info = providerOptions.find((p) => p.id === provider);
+                const note = info && 'privacy_note' in info ? String(info.privacy_note ?? '') : '';
+                return note ? <span className="field-hint">{note}</span> : null;
+              })()}
             </div>
 
             <div className="field">
@@ -351,7 +362,6 @@ export default function Dashboard() {
   const runs = useStore((s) => s.runs);
   const runsLoading = useStore((s) => s.runsLoading);
   const runsError = useStore((s) => s.runsError);
-  const providerFlags = useStore((s) => s.providerFlags);
   const loadRuns = useStore((s) => s.loadRuns);
   const pushToast = useStore((s) => s.pushToast);
   const navigate = useNavigate();
@@ -507,7 +517,6 @@ export default function Dashboard() {
       <NewRunDialog
         open={dialogOpen}
         onClose={() => setDialogOpen(false)}
-        providerFlags={providerFlags}
       />
     </div>
   );
