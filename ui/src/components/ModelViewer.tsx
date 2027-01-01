@@ -7,8 +7,10 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 export type ViewerMode = 'textured' | 'clay' | 'wireframe';
 
 export interface ViewerRemap {
-  roughness?: number;
-  metalness?: number;
+  roughnessMin?: number;
+  roughnessMax?: number;
+  metallicMin?: number;
+  metallicMax?: number;
   normal?: number;
   ao?: number;
   brightness?: number;
@@ -16,8 +18,76 @@ export interface ViewerRemap {
 }
 
 const DEFAULT_REMAP: Required<ViewerRemap> = {
-  roughness: 1, metalness: 1, normal: 1, ao: 1, brightness: 1, contrast: 1,
+  roughnessMin: 0, roughnessMax: 1, metallicMin: 0, metallicMax: 1,
+  normal: 1, ao: 1, brightness: 1, contrast: 1,
 };
+
+function isIdentityRemap(r: Required<ViewerRemap>): boolean {
+  return r.roughnessMin === 0 && r.roughnessMax === 1 && r.metallicMin === 0
+    && r.metallicMax === 1 && r.brightness === 1 && r.contrast === 1;
+}
+
+/** Remap the packed glTF metallicRoughness texture (G=roughness, B=metallic). */
+function remapMrTexture(src: THREE.Texture, r: Required<ViewerRemap>): THREE.Texture {
+  const img = src.image as CanvasImageSource | undefined;
+  const w = (img as HTMLImageElement)?.naturalWidth || (img as ImageBitmap)?.width || 0;
+  const h = (img as HTMLImageElement)?.naturalHeight || (img as ImageBitmap)?.height || 0;
+  if (!img || !w || !h) return src;
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return src;
+  ctx.drawImage(img, 0, 0, w, h);
+  const id = ctx.getImageData(0, 0, w, h);
+  const d = id.data;
+  const rspan = r.roughnessMax - r.roughnessMin;
+  const mspan = r.metallicMax - r.metallicMin;
+  for (let i = 0; i < d.length; i += 4) {
+    const g = d[i + 1] / 255;
+    const b = d[i + 2] / 255;
+    d[i + 1] = Math.max(0, Math.min(255, Math.round((r.roughnessMin + rspan * g) * 255)));
+    d[i + 2] = Math.max(0, Math.min(255, Math.round((r.metallicMin + mspan * b) * 255)));
+  }
+  ctx.putImageData(id, 0, 0);
+  const out = new THREE.CanvasTexture(canvas);
+  out.flipY = src.flipY;
+  out.wrapS = src.wrapS; out.wrapT = src.wrapT;
+  out.minFilter = src.minFilter; out.magFilter = src.magFilter;
+  out.colorSpace = THREE.NoColorSpace;
+  out.needsUpdate = true;
+  return out;
+}
+
+/** Remap baseColor brightness / contrast around mid-gray. */
+function remapBaseTexture(src: THREE.Texture, brightness: number, contrast: number): THREE.Texture {
+  const img = src.image as CanvasImageSource | undefined;
+  const w = (img as HTMLImageElement)?.naturalWidth || (img as ImageBitmap)?.width || 0;
+  const h = (img as HTMLImageElement)?.naturalHeight || (img as ImageBitmap)?.height || 0;
+  if (!img || !w || !h) return src;
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return src;
+  ctx.drawImage(img, 0, 0, w, h);
+  const id = ctx.getImageData(0, 0, w, h);
+  const d = id.data;
+  for (let i = 0; i < d.length; i += 4) {
+    for (let k = 0; k < 3; k++) {
+      let v = d[i + k] / 255;
+      v = (v - 0.5) * contrast + 0.5;
+      v *= brightness;
+      d[i + k] = Math.max(0, Math.min(255, Math.round(v * 255)));
+    }
+  }
+  ctx.putImageData(id, 0, 0);
+  const out = new THREE.CanvasTexture(canvas);
+  out.flipY = src.flipY;
+  out.wrapS = src.wrapS; out.wrapT = src.wrapT;
+  out.minFilter = src.minFilter; out.magFilter = src.magFilter;
+  out.colorSpace = src.colorSpace;
+  out.needsUpdate = true;
+  return out;
+}
 
 interface Props {
   /** Relative or absolute GLB URL. Empty shows the empty state. */
@@ -233,6 +303,14 @@ export default function ModelViewer({
             mesh.userData.__ftOriginal = mesh.material;
             mesh.castShadow = false;
             mesh.receiveShadow = false;
+            const mat0 = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
+            if (mat0 && (mat0 as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+              mesh.userData.__ftSrcMaps = {
+                mr: mat0.roughnessMap ?? mat0.metalnessMap ?? undefined,
+                base: mat0.map ?? undefined,
+                normalMap: mat0.normalMap ?? undefined,
+              };
+            }
           }
         });
 
@@ -286,10 +364,12 @@ export default function ModelViewer({
     });
   }, [mode, status]);
 
-  /* ---- live PBR map remap preview -------------------------------- */
+  /* ---- live PBR map remap preview (exact pixel remap) ------------ */
   const remapKey = [
-    remap?.roughness ?? 1, remap?.metalness ?? 1, remap?.normal ?? 1,
-    remap?.ao ?? 1, remap?.brightness ?? 1, remap?.contrast ?? 1,
+    remap?.roughnessMin ?? 0, remap?.roughnessMax ?? 1,
+    remap?.metallicMin ?? 0, remap?.metallicMax ?? 1,
+    remap?.normal ?? 1, remap?.ao ?? 1,
+    remap?.brightness ?? 1, remap?.contrast ?? 1,
   ].join(',');
   useEffect(() => {
     const st = stateRef.current;
@@ -302,15 +382,40 @@ export default function ModelViewer({
       if (!original || !(original as THREE.MeshStandardMaterial).isMeshStandardMaterial) return;
       if (mode !== 'textured') return;
       const mat = original as THREE.MeshStandardMaterial;
-      mat.roughness = r.roughness;
-      mat.metalness = r.metalness;
-      mat.aoMapIntensity = r.ao;
+      const src = mesh.userData.__ftSrcMaps as {
+        mr?: THREE.Texture; base?: THREE.Texture; normalMap?: THREE.Texture;
+      } | undefined;
+      const owned = (mesh.userData.__ftOwnedTextures as THREE.Texture[] | undefined) ?? [];
+      for (const t of owned) t.dispose();
+      const nextOwned: THREE.Texture[] = [];
+      // rough metal
+      if (src?.mr) {
+        if (isIdentityRemap(r)) {
+          mat.roughnessMap = src.mr;
+          mat.metalnessMap = src.mr;
+        } else {
+          const tex = remapMrTexture(src.mr, r);
+          if (tex !== src.mr) nextOwned.push(tex);
+          mat.roughnessMap = tex;
+          mat.metalnessMap = tex;
+        }
+        mat.roughness = 1;
+        mat.metalness = 1;
+      }
+      // base color
+      if (src?.base) {
+        if (r.brightness === 1 && r.contrast === 1) mat.map = src.base;
+        else {
+          const tex = remapBaseTexture(src.base, r.brightness, r.contrast);
+          if (tex !== src.base) nextOwned.push(tex);
+          mat.map = tex;
+        }
+      }
+      // normal map strength needs the original normal texture (not ao/rough)
+      if (src?.normalMap) mat.normalMap = src.normalMap;
       mat.normalScale.set(r.normal, r.normal);
-      const b = Math.max(0, r.brightness);
-      const c = Math.max(0, r.contrast);
-      // brightness/contrast approximated via color scalar (live preview)
-      const v = Math.max(0, b * (1 + (c - 1) * 0.5));
-      mat.color.setRGB(v, v, v);
+      mat.aoMapIntensity = r.ao;
+      mesh.userData.__ftOwnedTextures = nextOwned;
       mat.needsUpdate = true;
     });
   }, [remapKey, mode, status]); // eslint-disable-line react-hooks/exhaustive-deps

@@ -104,6 +104,23 @@ class _ViewSources:
         return (self.reg_off[0] + self.reg_scale_x * x,
                 self.reg_off[1] + self.reg_scale_y * y)
 
+    def channel_coords(self, channel: str, x: np.ndarray, y: np.ndarray
+                       ) -> tuple[np.ndarray, np.ndarray]:
+        """Clay coords → coordinates inside a PBR channel image.
+
+        Derived channels live at the generated-image resolution, but AI PBR
+        map sheets are split into smaller quadrants (e.g. 512 for a 1024
+        view), so each channel must be sampled in its own pixel space.
+        """
+        xg, yg = self.gen_coords(x, y)
+        arr = self.channels.get(channel)
+        if isinstance(arr, np.ndarray) and arr.ndim >= 2:
+            w = self.image.shape[1] if self.image.ndim >= 2 else 1
+            factor = arr.shape[1] / max(w, 1)
+            if abs(factor - 1.0) > 1e-6:
+                return xg * factor, yg * factor
+        return xg, yg
+
 
 def run_bake(store, doc: RunDoc) -> BakeVersion:
     """Bake the current accepted views into a new atlas version (free)."""
@@ -173,7 +190,8 @@ def run_bake(store, doc: RunDoc) -> BakeVersion:
         vis = vis & gen_on_obj
         unc_w = np.ones(T, np.float32)
         if "uncertainty" in src.channels:
-            u = sample_bilinear(src.channels["uncertainty"], xg, yg)
+            ux, uy = src.channel_coords("uncertainty", x, y)
+            u = sample_bilinear(src.channels["uncertainty"], ux, uy)
             unc_w = np.clip(1.0 - 0.5 * np.clip(u, 0, 1), 0.25, 1.0)
 
         w = vis.astype(np.float32) * (front_w ** settings.facing_power) * edge_w * fp_w * src.reg_conf * unc_w
@@ -275,9 +293,9 @@ def run_bake(store, doc: RunDoc) -> BakeVersion:
                 continue
             cam = _camera_for(accepted[vi], cams)
             x, y, _d = project(P, cam, clay_res)
-            xg, yg = src.gen_coords(x, y)
+            cx, cy = src.channel_coords(channel, x, y)
             wstack.append(weights2[vi])
-            stack.append(sample_bilinear(arr, xg, yg))
+            stack.append(sample_bilinear(arr, cx, cy))
         if channel == "ao":
             ao_geo = _geometry_ao(run_root, mesh, face, bc)
             # Geometry AO from sparse raycasts is unreliable on dense meshes

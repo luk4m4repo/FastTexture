@@ -638,8 +638,10 @@ function ModelTab({ run }: { run: Run }) {
   const canBakeNow = ['bake', 'coverage', 'package', 'share', 'done'].includes(statusNow);
   const remapDirty = JSON.stringify(remap) !== JSON.stringify(remapFromRun(run));
   const previewRemap = {
-    roughness: Math.max(0.02, remap.roughness_max - remap.roughness_min),
-    metalness: Math.max(0.02, remap.metallic_max - remap.metallic_min),
+    roughnessMin: remap.roughness_min,
+    roughnessMax: remap.roughness_max,
+    metallicMin: remap.metallic_min,
+    metallicMax: remap.metallic_max,
     normal: remap.normal_strength,
     ao: remap.ao_strength,
     brightness: remap.basecolor_brightness,
