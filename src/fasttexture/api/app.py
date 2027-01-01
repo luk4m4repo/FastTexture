@@ -91,6 +91,8 @@ class AppSettingsBody(BaseModel):
     opencode_api_key: str | None = None
     gemini_api_key: str | None = None
     fal_api_key: str | None = None
+    workspace_dir: str | None = None
+    migrate_workspace: bool | None = None
 
 
 # --------------------------------------------------------------------------- #

@@ -137,6 +137,11 @@ export type ProvidersStatus = Record<string, unknown>;
 
 export interface AppSettingsData {
   workspace: string;
+  default_workspace?: string;
+  config_home?: string;
+  workspace_source?: string;
+  workspace_locked?: boolean;
+  workspace_config_file?: string;
   env_file: string;
   blender_path: string;
   blender_available: boolean;

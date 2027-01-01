@@ -67,6 +67,10 @@ export default function Settings() {
   const [opencodeKey, setOpencodeKey] = useState('');
   const [geminiKey, setGeminiKey] = useState('');
   const [falKey, setFalKey] = useState('');
+  const [workspacePath, setWorkspacePath] = useState('');
+  const [migrateWorkspace, setMigrateWorkspace] = useState(true);
+  const [savingWorkspace, setSavingWorkspace] = useState(false);
+  const [workspaceInfo, setWorkspaceInfo] = useState('');
   const [savingCfg, setSavingCfg] = useState(false);
   const [cfgError, setCfgError] = useState<string | null>(null);
   const [restarting, setRestarting] = useState(false);
@@ -77,6 +81,7 @@ export default function Settings() {
       const cfg = await api.appSettings();
       setAppCfg(cfg);
       setBlenderPath(cfg.blender_path ?? '');
+      setWorkspacePath(cfg.workspace ?? '');
       setCfgError(null);
     } catch (err) {
       setCfgError(err instanceof Error ? err.message : String(err));
@@ -110,6 +115,51 @@ export default function Settings() {
       pushToast('error', `Settings save failed: ${message}`);
     } finally {
       setSavingCfg(false);
+    }
+  }
+
+  async function saveWorkspace(nextPath?: string) {
+    const target = (nextPath ?? workspacePath).trim();
+    if (!target) {
+      pushToast('info', 'Enter an absolute folder path for the workspace.');
+      return;
+    }
+    setSavingWorkspace(true);
+    setWorkspaceInfo('');
+    try {
+      const res = (await api.saveAppSettings({
+        workspace_dir: target,
+        migrate_workspace: migrateWorkspace,
+      })) as AppSettingsData & {
+        workspace_changed?: {
+          changed?: boolean;
+          migrated?: boolean;
+          copied?: Record<string, number>;
+          previous?: string;
+        };
+      };
+      setAppCfg(res);
+      setWorkspacePath(res.workspace ?? target);
+      const ch = res.workspace_changed;
+      if (ch?.changed) {
+        const copied = ch.copied ?? {};
+        const parts = Object.entries(copied).map(([k, n]) => `${k} (${n} files)`);
+        setWorkspaceInfo(
+          `Workspace moved to ${res.workspace}` +
+            (ch.migrated ? (parts.length ? ` — copied ${parts.join(', ')}.` : ' — copied existing data.') : ' — existing data was not copied.'),
+        );
+        pushToast('success', 'Workspace folder updated.');
+        await Promise.all([useStore.getState().loadRuns(), loadMeta()]);
+      } else {
+        setWorkspaceInfo(`Workspace unchanged: ${res.workspace}`);
+        pushToast('info', 'Workspace path already in use.');
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setWorkspaceInfo('');
+      pushToast('error', `Workspace change failed: ${message}`);
+    } finally {
+      setSavingWorkspace(false);
     }
   }
 
@@ -372,6 +422,92 @@ export default function Settings() {
               <dd className="mono">{appCfg.env_file}</dd>
             </div>
           </dl>
+        )}
+      </section>
+
+      {/* ---- workspace folder ------------------------------------- */}
+      <section className="panel" aria-label="Workspace folder">
+        <div className="panel-head">
+          <h2>Workspace folder</h2>
+          <span className="muted">
+            Where runs, uploads and inbox are stored. App config/keys stay in{' '}
+            <code>{appCfg?.config_home ?? '~/.fasttexture'}</code>.
+          </span>
+        </div>
+        <div className="settings-form">
+          <div className="field">
+            <label className="field-label" htmlFor="cfg-workspace">
+              FastTexture runs folder
+            </label>
+            <div className="field-row">
+              <input
+                id="cfg-workspace"
+                className="input mono"
+                value={workspacePath}
+                onChange={(e) => setWorkspacePath(e.target.value)}
+                placeholder={appCfg?.default_workspace ?? 'C:\\Users\\you\\.fasttexture'}
+                disabled={savingWorkspace || Boolean(appCfg?.workspace_locked)}
+                spellCheck={false}
+              />
+            </div>
+            <span className="field-hint">
+              Absolute path, e.g. <code>D:\FastTextureRuns</code>. Current source:{' '}
+              {appCfg?.workspace_source === 'env'
+                ? 'FASTTEXTURE_WORKSPACE environment variable (locked)'
+                : appCfg?.workspace_source === 'config'
+                  ? 'custom setting'
+                  : 'default'}{' '}
+              · default <code>{appCfg?.default_workspace ?? '—'}</code>
+            </span>
+          </div>
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={migrateWorkspace}
+              onChange={(e) => setMigrateWorkspace(e.target.checked)}
+              disabled={savingWorkspace || Boolean(appCfg?.workspace_locked)}
+            />
+            <span>
+              Copy existing <code>runs</code>, <code>uploads</code> and <code>inbox</code> to
+              the new folder (recommended — existing files in the destination with the same
+              names are overwritten; nothing is deleted from the old folder)
+            </span>
+          </label>
+        </div>
+        <div className="settings-actions">
+          <ActionButton
+            variant="primary"
+            busy={savingWorkspace}
+            disabled={Boolean(appCfg?.workspace_locked)}
+            title={
+              appCfg?.workspace_locked
+                ? 'Unset FASTTEXTURE_WORKSPACE to change the workspace here.'
+                : 'Validate the folder, copy data if requested and switch immediately.'
+            }
+            onClick={() => void saveWorkspace()}
+          >
+            Save workspace folder
+          </ActionButton>
+          <ActionButton
+            variant="ghost"
+            disabled={savingWorkspace || Boolean(appCfg?.workspace_locked) || !appCfg?.default_workspace}
+            title="Switch back to the default folder (~/.fasttexture)"
+            onClick={() => {
+              const def = appCfg?.default_workspace ?? '';
+              setWorkspacePath(def);
+              void saveWorkspace(def);
+            }}
+          >
+            Reset to default
+          </ActionButton>
+          <span className="muted">
+            Applies immediately; no restart needed. Keys and Blender path are not moved.
+          </span>
+        </div>
+        {workspaceInfo && (
+          <p className="field-hint" role="status">
+            {workspaceInfo}
+          </p>
         )}
       </section>
 

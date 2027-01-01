@@ -8,7 +8,15 @@ from pathlib import Path
 from typing import Any
 
 from .core.errors import ValidationError
-from .core.workspace import atomic_write_text, workspace_root
+from .core.workspace import (
+    atomic_write_text,
+    change_workspace,
+    control_home,
+    default_workspace,
+    workspace_config_path,
+    workspace_root,
+    workspace_source,
+)
 from .env import load_env
 from .geometry.fbx import ENV_BLENDER, blender_available
 
@@ -21,11 +29,18 @@ _KNOWN_ENV = {ENV_BLENDER, *KEY_FIELDS.values()}
 
 
 def settings_env_path() -> Path:
-    """Return the .env file that settings edits (same precedence as loading)."""
+    """Return the .env file that settings edits (same precedence as loading).
+
+    Lives in the app config home (~/.fasttexture) — never inside the movable
+    workspace — so changing the runs folder keeps credentials/Blender config.
+    """
+    explicit = os.environ.get("FASTTEXTURE_ENV_FILE", "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
     cwd_env = Path.cwd() / ".env"
     if cwd_env.is_file():
         return cwd_env
-    return workspace_root() / ".env"
+    return control_home() / ".env"
 
 
 def read_public_settings() -> dict[str, Any]:
@@ -35,6 +50,11 @@ def read_public_settings() -> dict[str, Any]:
     blender = os.environ.get(ENV_BLENDER, "").strip()
     return {
         "workspace": str(workspace_root()),
+        "default_workspace": str(default_workspace()),
+        "config_home": str(control_home()),
+        "workspace_source": workspace_source(),
+        "workspace_locked": bool(os.environ.get("FASTTEXTURE_WORKSPACE", "").strip()),
+        "workspace_config_file": str(workspace_config_path()),
         "env_file": str(settings_env_path()),
         "blender_path": blender,
         "blender_available": blender_available(),
@@ -107,6 +127,14 @@ def _upsert_env(path: Path, updates: dict[str, str | None]) -> None:
 def update_settings(payload: dict[str, Any]) -> dict[str, Any]:
     """Apply non-secret settings and write-only keys to the local .env file."""
     updates: dict[str, str | None] = {}
+    workspace_change: dict[str, Any] | None = None
+
+    if "workspace_dir" in payload and payload["workspace_dir"] is not None:
+        migrate = payload.get("migrate_workspace")
+        workspace_change = change_workspace(
+            str(payload["workspace_dir"]),
+            migrate=True if migrate is None else bool(migrate),
+        )
 
     if "blender_path" in payload and payload["blender_path"] is not None:
         resolved = _resolve_blender(str(payload["blender_path"]))
@@ -118,16 +146,18 @@ def update_settings(payload: dict[str, Any]) -> dict[str, Any]:
             if val:  # blank means "leave existing key unchanged"
                 updates[env_key] = val
 
-    if not updates:
-        return read_public_settings()
+    if updates:
+        path = settings_env_path()
+        _upsert_env(path, updates)
+        for key, value in updates.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        # keep any other newly written workspace environment available too
+        load_env()
 
-    path = settings_env_path()
-    _upsert_env(path, updates)
-    for key, value in updates.items():
-        if value is None:
-            os.environ.pop(key, None)
-        else:
-            os.environ[key] = value
-    # keep any other newly written workspace environment available too
-    load_env()
-    return read_public_settings()
+    result = read_public_settings()
+    if workspace_change is not None:
+        result["workspace_changed"] = workspace_change
+    return result

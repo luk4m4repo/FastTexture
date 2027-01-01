@@ -11,6 +11,7 @@ from pathlib import Path
 
 _ENV_KEYS = {
     "FASTTEXTURE_WORKSPACE",
+    "FASTTEXTURE_HOME",
     "FASTTEXTURE_HOST",
     "FASTTEXTURE_PORT",
     "FASTTEXTURE_API_TOKEN",
@@ -41,6 +42,9 @@ def env_file_candidates() -> list[Path]:
     if ws:
         candidates.append(Path(ws).expanduser() / ".env")
     candidates.append(Path.home() / ".fasttexture" / ".env")
+    home = os.environ.get("FASTTEXTURE_HOME", "").strip()
+    if home:
+        candidates.append(Path(home).expanduser() / ".env")
     # de-duplicate resolved paths while keeping order
     seen: set[str] = set()
     out: list[Path] = []

@@ -173,12 +173,16 @@ def test_app_settings_blender_and_write_only_keys(client: TestClient, workspace:
                                                   tmp_path: Path, monkeypatch):
     monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
     monkeypatch.delenv("FASTTEXTURE_BLENDER", raising=False)
+    monkeypatch.delenv("FASTTEXTURE_ENV_FILE", raising=False)
     monkeypatch.setenv("FASTTEXTURE_WORKSPACE", str(workspace))
+    home = tmp_path / "ft_home"
+    home.mkdir()
+    monkeypatch.setenv("FASTTEXTURE_HOME", str(home))
 
     r = client.get("/api/settings")
     assert r.status_code == 200
     initial = r.json()
-    assert Path(initial["env_file"]) == workspace / ".env"
+    assert Path(initial["env_file"]) == home.resolve() / ".env"
     assert initial["restart_supported"] is False
 
     fake_blender = tmp_path / "blender.exe"
@@ -195,7 +199,7 @@ def test_app_settings_blender_and_write_only_keys(client: TestClient, workspace:
     assert updated["keys_configured"]["opencode"] is True
     # write-only: credential value never returned in API or stored in status
     assert "unit_test_fake_opencode_value" not in r.text
-    env_text = (workspace / ".env").read_text(encoding="utf-8")
+    env_text = (home / ".env").read_text(encoding="utf-8")
     assert "OPENCODE_API_KEY=unit_test_fake_opencode_value" in env_text
     assert "FASTTEXTURE_BLENDER=" in env_text
     assert client.get("/api/providers/status").json()["image"]["opencode"] is True
@@ -203,7 +207,7 @@ def test_app_settings_blender_and_write_only_keys(client: TestClient, workspace:
     # blank API key leaves the existing key untouched
     r = client.put("/api/settings", json={"opencode_api_key": ""})
     assert r.status_code == 200
-    assert "OPENCODE_API_KEY=unit_test_fake_opencode_value" in (workspace / ".env").read_text(encoding="utf-8")
+    assert "OPENCODE_API_KEY=unit_test_fake_opencode_value" in (home / ".env").read_text(encoding="utf-8")
 
     # bad Blender path is rejected without clobbering settings
     r = client.put("/api/settings", json={"blender_path": str(tmp_path / "missing.exe")})
