@@ -5,12 +5,17 @@ no third-party assets, fully rights-clear for the open-source repo.
 """
 from __future__ import annotations
 
+import gzip
 import math
+import shutil
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from PIL import Image, ImageDraw
+
+SPACESHIP_DIR = Path(__file__).resolve().parent / "spaceship"
+SAMPLE_KINDS = ("spaceship", "synthetic")
 
 SAMPLE_SEGMENTS = 28      # longitude
 SAMPLE_RINGS = 16         # latitude
@@ -105,18 +110,43 @@ def _ref_b(path: Path) -> None:
     img.save(path, format="PNG")
 
 
-def build_sample_assets(workspace: str | Path, name: str = "demo_sample") -> tuple[str, list[str]]:
-    """Write mesh + references under <workspace>/samples/; return relative paths."""
+def spaceship_assets_available() -> bool:
+    return (SPACESHIP_DIR / "mesh.obj.gz").is_file() and (SPACESHIP_DIR / "style.jpg").is_file()
+
+
+def sample_art_direction(sample: str) -> str:
+    if sample == "spaceship":
+        p = SPACESHIP_DIR / "art_direction.md"
+        if p.is_file():
+            return p.read_text(encoding="utf-8")
+    return ""
+
+
+def build_sample_assets(workspace: str | Path, name: str = "demo_sample",
+                        sample: str = "synthetic") -> tuple[str, list[str]]:
+    """Write mesh (+ synthetic references) under <workspace>/samples/."""
     ws = Path(workspace)
     out = ws / "samples"
     out.mkdir(parents=True, exist_ok=True)
+    rel = lambda p: p.relative_to(ws).as_posix()  # noqa: E731
+    if sample == "spaceship":
+        gz = SPACESHIP_DIR / "mesh.obj.gz"
+        if not gz.is_file():
+            raise FileNotFoundError(f"bundled spaceship demo mesh missing: {gz}")
+        mesh = out / "spaceship_demo.obj"
+        tmp = out / "spaceship_demo.obj.tmp"
+        with gzip.open(gz, "rb") as fi, open(tmp, "wb") as fo:
+            shutil.copyfileobj(fi, fo)
+        tmp.replace(mesh)
+        return rel(mesh), []
+    if sample != "synthetic":
+        raise ValueError(f"unknown demo sample: {sample!r}")
     mesh = out / "demo_mesh.obj"
     mesh.write_text(build_sample_obj(), encoding="utf-8")
     ref_a = out / "ref_a.png"
     ref_b = out / "ref_b.png"
     _ref_a(ref_a)
     _ref_b(ref_b)
-    rel = lambda p: p.relative_to(ws).as_posix()  # noqa: E731
     return rel(mesh), [rel(ref_a), rel(ref_b)]
 
 

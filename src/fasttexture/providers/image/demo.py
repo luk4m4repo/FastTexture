@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 from pathlib import Path
 from typing import Any
 
@@ -148,11 +149,48 @@ class DemoImageProvider(ImageProvider):
             "note": "deterministic offline synthesis — NOT AI-generated",
         }
         meta = req.meta
+        bundled = self._bundled(meta, req)
+        if bundled is not None:
+            data, mime = bundled
+            prov.update({
+                "model": "fasttexture-spaceship-demo-bundle",
+                "ai": True, "paid": False, "bundled": True,
+                "note": ("bundled Spaceship demo image (pre-generated, replayed "
+                         "offline — no paid calls)"),
+            })
+            return ImageResult(data=data, mime=mime, provenance=prov, paid=False, cost_usd=0.0)
         if req.kind == "style_sheet":
             data = self._style_sheet(meta, req.seed)
         else:
             data = self._view(meta, req.seed)
         return ImageResult(data=data, mime="image/png", provenance=prov, paid=False, cost_usd=0.0)
+
+    @staticmethod
+    def _bundled(meta: dict[str, Any], req: ImageRequest) -> tuple[bytes, str] | None:
+        """Return bundled latest Spaceship sample artwork for spaceship demo runs."""
+        run_root = meta.get("run_root")
+        if not run_root:
+            return None
+        marker = Path(run_root) / "inputs" / "demo_sample.json"
+        if not marker.is_file():
+            return None
+        try:
+            sample = json.loads(marker.read_text(encoding="utf-8")).get("sample")
+        except (OSError, json.JSONDecodeError):
+            return None
+        if sample != "spaceship":
+            return None
+        bundle = Path(__file__).resolve().parents[2] / "demo" / "spaceship"
+        if req.kind == "style_sheet":
+            p = bundle / "style.jpg"
+        else:
+            view = req.view or str(meta.get("view", ""))
+            p = bundle / "views" / f"{view}.jpg"
+            if not p.is_file():
+                p = bundle / "style.jpg" if req.kind == "style_sheet" else p
+        if p.is_file():
+            return p.read_bytes(), "image/jpeg"
+        return None
 
     # ------------------------------------------------------------------ #
     def _view(self, meta: dict[str, Any], seed: int) -> bytes:

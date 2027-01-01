@@ -54,6 +54,7 @@ class CreateRunBody(BaseModel):
     art_direction: str = ""
     auto_approve: bool = False
     demo: bool = False
+    demo_sample: str = "spaceship"
     views: int = 10
     seed: int = 0
     pbr_provider: str = "derived"
@@ -213,6 +214,7 @@ def create_app() -> FastAPI:
                 raise HTTPException(status_code=400, detail="demo runs require provider='demo'")
             run_id = create_run(
                 ws, name=body.name or "demo_sample", demo=True,
+                sample=body.demo_sample or "spaceship",
                 provider="demo", auto_approve=True, art_direction=body.art_direction,
                 views=body.views if body.views in (6, 10) else 10, seed=body.seed,
                 pbr_provider="derived",
@@ -256,6 +258,38 @@ def create_app() -> FastAPI:
         run_md = store.dir / "RUN.md"
         data["run_md"] = run_md.read_text(encoding="utf-8") if run_md.exists() else ""
         return data
+
+    @app.delete("/api/runs/{run_id}", dependencies=[Depends(check_token)])
+    async def delete_run(run_id: str) -> dict[str, Any]:
+        import shutil
+
+        root = run_dir(run_id)
+        if not root.is_dir():
+            raise HTTPException(status_code=404, detail="run not found")
+        if root.is_symlink():
+            raise HTTPException(status_code=400, detail="refusing to delete a symlinked run")
+        active = active_action(run_id)
+        if active:
+            raise HTTPException(
+                status_code=409,
+                detail=f"action still running on this run ({active.get('action', 'busy')}); wait for it to finish",
+            )
+        runs_root = (workspace_root() / "runs").resolve()
+        try:
+            root.resolve().relative_to(runs_root)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="invalid run path") from exc
+        try:
+            shutil.rmtree(root)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"could not delete run: {sanitize(str(exc))}") from exc
+        inbox = workspace_root() / "inbox" / run_id
+        try:
+            if inbox.is_dir() and not inbox.is_symlink():
+                shutil.rmtree(inbox, ignore_errors=True)
+        except OSError:
+            pass
+        return {"deleted": run_id}
 
     @app.get("/api/runs/{run_id}/gallery")
     async def get_gallery(run_id: str) -> dict[str, Any]:

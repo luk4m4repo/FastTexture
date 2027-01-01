@@ -181,6 +181,11 @@ export const api = {
       `/api/runs/${encodeURIComponent(id)}/gallery`,
     ),
 
+  deleteRun: (id: string) =>
+    request<{ deleted: string }>(`/api/runs/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
   /**
    * Open the SSE progress stream. Returns null when the browser cannot
    * subscribe (callers fall back to polling).

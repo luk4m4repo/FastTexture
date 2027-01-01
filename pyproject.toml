@@ -55,6 +55,15 @@ include-package-data = true
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+fasttexture = [
+    "demo/spaceship/*.gz",
+    "demo/spaceship/*.md",
+    "demo/spaceship/*.json",
+    "demo/spaceship/*.jpg",
+    "demo/spaceship/views/*.jpg",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

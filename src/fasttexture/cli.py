@@ -253,8 +253,8 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
     ws = _workspace(args)
     run_id = create_run(
-        ws, name=args.name, demo=True, provider="demo",
-        auto_approve=True, views=args.views, seed=args.seed,
+        ws, name=args.name, demo=True, sample=getattr(args, "sample", "spaceship"),
+        provider="demo", auto_approve=True, views=args.views, seed=args.seed,
     )
     print(f"demo run created: {run_id} (offline, auto-approved, no paid calls)")
     ctrl = RunController(run_id)
@@ -383,6 +383,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("demo", help="complete offline sample run (no network)")
     sp.add_argument("--name", default="demo_sample")
+    sp.add_argument("--sample", choices=["spaceship", "synthetic"], default="spaceship",
+                    help="bundled Spaceship sample (default) or tiny synthetic sphere")
     sp.add_argument("--views", type=int, default=10, choices=[6, 10])
     sp.add_argument("--seed", type=int, default=0)
     sp.set_defaults(func=cmd_demo)

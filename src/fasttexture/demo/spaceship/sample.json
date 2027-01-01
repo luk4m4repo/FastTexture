@@ -1,0 +1,19 @@
+{
+  "name": "Spaceship demo sample",
+  "source_run": "2026-12-31_spaceship",
+  "latest": {
+    "front": "v4/image.jpg",
+    "back": "v2/image.jpg",
+    "right": "v2/image.jpg",
+    "left": "v3/image.jpg",
+    "top": "v2/image.jpg",
+    "bottom": "v2/image.jpg",
+    "front_left": "v2/image.jpg",
+    "front_right": "v2/image.jpg",
+    "back_left": "v4/image.jpg",
+    "back_right": "v2/image.jpg",
+    "style": "v2/image.jpg"
+  },
+  "license": "project demo asset",
+  "note": "latest generated images only (no history, PBR, bake or package files)"
+}

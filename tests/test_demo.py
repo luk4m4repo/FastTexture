@@ -31,6 +31,7 @@ def test_demo_completes_offline(workspace: Path):
         name = "demo_sample"
         views = 6
         seed = 0
+        sample = "synthetic"
 
     assert cmd_demo(Args()) == 0
 

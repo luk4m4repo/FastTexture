@@ -87,6 +87,7 @@ def create_run(
     art_direction: str = "",
     auto_approve: bool = False,
     demo: bool = False,
+    sample: str = "synthetic",
     views: int = 10,
     seed: int = 0,
     pbr_provider: str = "derived",
@@ -104,13 +105,19 @@ def create_run(
         raise ValidationError(f"unknown PBR provider: {pbr_provider!r}") from exc
 
     if demo:
-        from ..demo.sample import build_sample_assets
+        from ..demo.sample import (
+            SAMPLE_KINDS,
+            build_sample_assets,
+            sample_art_direction,
+        )
 
-        mesh_rel, ref_rels = build_sample_assets(ws, name=name or "demo_sample")
+        if sample not in SAMPLE_KINDS:
+            raise ValidationError(f"unknown demo sample: {sample!r} (use {', '.join(SAMPLE_KINDS)})")
+        mesh_rel, ref_rels = build_sample_assets(ws, name=name or "demo_sample", sample=sample)
         mesh_path = mesh_rel
         reference_paths = ref_rels
         if not art_direction:
-            art_direction = DEFAULT_ART_DIRECTION
+            art_direction = sample_art_direction(sample) or DEFAULT_ART_DIRECTION
 
     if not mesh_path:
         raise ValidationError("a mesh is required (or demo=true for the built-in sample)")
@@ -174,6 +181,9 @@ def create_run(
     )
     (run_root / "art_direction.md").write_text(
         art_direction or DEFAULT_ART_DIRECTION, encoding="utf-8")
+    if demo:
+        (run_root / "inputs" / "demo_sample.json").write_text(
+            json.dumps({"sample": sample}), encoding="utf-8")
 
     store = RunStore(run_id, ws)
     store.log(doc, f"run created (provider={settings.provider.value}, "

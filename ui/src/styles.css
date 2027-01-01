@@ -2586,3 +2586,20 @@ select.input {
   color: var(--text-faint);
   text-align: center;
 }
+
+/* ---- delete run button on dashboard cards ---------------------- */
+.run-delete {
+  position: relative;
+  z-index: 3;
+  margin-left: auto;
+  border: 1px solid rgba(243, 18, 96, 0.35);
+  background: rgba(243, 18, 96, 0.08);
+  color: #ff9dbe;
+  border-radius: 6px;
+  font-size: 11px;
+  padding: 3px 9px;
+  cursor: pointer;
+}
+.run-delete:hover:not(:disabled) { border-color: var(--danger); background: rgba(243, 18, 96, 0.16); }
+.run-delete:disabled { opacity: 0.5; cursor: default; }
+.run-card-foot { flex-wrap: wrap; gap: 8px; }

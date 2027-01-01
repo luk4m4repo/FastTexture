@@ -44,7 +44,17 @@ function runViewCount(run: Run): number {
   return 0;
 }
 
-function RunCard({ run, onOpen }: { run: Run; onOpen: () => void }) {
+function RunCard({
+  run,
+  onOpen,
+  onDelete,
+  deleting,
+}: {
+  run: Run;
+  onOpen: () => void;
+  onDelete: () => void;
+  deleting: boolean;
+}) {
   const thumb = runThumb(run);
   const cost = totalCost(run);
   const live = isLiveStatus(run.status);
@@ -104,6 +114,22 @@ function RunCard({ run, onOpen }: { run: Run; onOpen: () => void }) {
           {live ? 'refreshing…' : 'idle'}
         </span>
         <span className="run-open">Open workbench →</span>
+        <button
+          type="button"
+          className="run-delete"
+          disabled={deleting}
+          title={
+            live
+              ? 'Wait for the running action to finish before deleting this run'
+              : 'Delete this run and all its files from the workspace (asks for confirmation)'
+          }
+          onClick={(e) => {
+            e.stopPropagation();
+            onDelete();
+          }}
+        >
+          {deleting ? 'Deleting…' : 'Delete'}
+        </button>
       </div>
     </article>
   );
@@ -307,6 +333,25 @@ export default function Dashboard() {
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  async function deleteRun(run: Run) {
+    const label = run.name || run.id;
+    if (!window.confirm(`Delete run “${label}” permanently?\n\nThis removes its entire folder from the workspace (inputs, images, PBR maps, bakes, package and share).`)) {
+      return;
+    }
+    setDeletingId(run.id);
+    try {
+      await api.deleteRun(run.id);
+      if (useStore.getState().run?.id === run.id) useStore.getState().clearRun();
+      pushToast('success', `Run “${label}” deleted.`);
+      await loadRuns();
+    } catch (err) {
+      pushToast('error', `Delete failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDeletingId(null);
+    }
+  }
 
   useEffect(() => {
     void loadRuns();
@@ -333,7 +378,8 @@ export default function Dashboard() {
     try {
       const run = await api.createRun({
         demo: true,
-        name: 'Demo',
+        demo_sample: 'spaceship',
+        name: 'Spaceship demo',
         provider: 'demo',
         auto_approve: true,
       });
@@ -383,8 +429,8 @@ export default function Dashboard() {
         <span className="demo-strip-icon" aria-hidden="true">◈</span>
         <div>
           <strong>Try the pipeline with zero setup.</strong>{' '}
-          The offline demo runs the full 13-stage graph against bundled sample data —
-          no provider keys, no paid calls.
+          The offline demo runs the full 14-stage graph on the bundled Spaceship sample
+          (latest look sheet + views only) — no provider keys, no paid calls.
         </div>
         <ActionButton variant="success" busy={demoBusy} onClick={launchDemo}>
           Launch offline demo
@@ -436,6 +482,8 @@ export default function Dashboard() {
             <RunCard
               key={run.id}
               run={run}
+              deleting={deletingId === run.id}
+              onDelete={() => void deleteRun(run)}
               onOpen={() => navigate(`/run/${run.id}`)}
             />
           ))}
