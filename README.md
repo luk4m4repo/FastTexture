@@ -1,39 +1,56 @@
 # FastTexture
 
-**Local-first, cloud-assisted multi-view PBR texturing for 3D assets.**
+![FastTexture header](docs/img/header.gif)
 
-FastTexture turns a UV-mapped mesh plus reference images and concise art direction into a validated PBR texture set. Cloud image generation is used only where it adds value; registration, confidence-weighted projection, baking, packaging and sharing run deterministically on your machine.
+Texturing a 3D asset with AI-generated images runs into a mismatch: an image model paints a convincing picture, but it knows nothing about your UVs, seams, or the fact that the same object looks different from every angle. Naive projection smears the texture across seams, bakes wrong details from the wrong views, and falls apart the moment two views disagree.
 
-No local AI model installation is required. A complete **offline demo** is bundled (the Spaceship sample: mesh + latest look sheet + latest views, no API keys, no network calls).
+I built FastTexture to solve that *registered multi-view texturing* problem. You give it a mesh, a few reference images and a short art direction. FastTexture plans the cameras, generates a clay-guided turnaround, registers every generated view back onto the real geometry, turns those views into PBR maps, bakes them onto the UV atlas with confidence-weighted visibility, and exports a ready-to-use asset.
 
-![FastTexture workbench](docs/img/workbench.png)
+It is local-first and cloud-assisted: image generation is used only where it adds value, while geometry, registration, baking, packaging and sharing run deterministically on your machine. No local AI model installation is required — and a complete offline demo is bundled (the Spaceship sample: mesh, art direction, latest look sheet and latest views — no API keys, no network calls).
 
-## What it does
+## Showcase
 
-- **Native mesh import (no Blender needed):** OBJ, FBX, GLB/GLTF, STL, PLY and USD/USDA/USDC/USDZ via Assimp + OpenUSD; STL/UV-less meshes get an automatic xatlas UV atlas. Blender remains an optional fallback for exotic formats.
-- **Intake & preparation:** automatic camera plan, shared-scale clay guides, material-ID/depth/normal guides, clay 3D preview.
-- **Style look sheet:** one generated turnaround sheet defines palette/materials; it is attached to every view prompt as a look reference.
-- **All views in one batch:** each view is generated from its clay guide (first, authoritative image), the matching style-sheet panel, and overlapping accepted views. Review the whole set and accept / reject / retry any view.
-- **Registration & acceptance:** flood-fill silhouette extraction (dark hull paint is not mistaken for background), per-axis framing fit, IoU scoring and red/green overlays. Accepted views show a green card border, rejected red.
-- **PBR providers:** `derived` (free local heuristics), `image` (the same OpenCode/Gemini provider as the views generates a 2×2 roughness/metallic/AO/normal map sheet per view), or `fal` (hosted PATINA). Missing channels fall back per channel to `derived`.
-- **PBR Acceptance step:** cloud PBR maps (image/fal) are reviewed per view before baking — Accept, Reject → derived, Retry PBR, or Accept all. Derived maps pass automatically.
-- **Confidence-aware bake:** z-buffer visibility, frontality/edge/footprint weighting, outlier rejection, per-texel best-view detail, correct per-channel resolution sampling, normal-map reconstruction, geometry-AO sanity check. Free and repeatable.
-- **Map remap in 3D:** live-remap roughness/metallic ranges, normal/AO strength, basecolor brightness/contrast directly in the 3D preview, then apply into the baked maps.
-- **Gallery:** every image in the run (look sheet, all view iterations, registration overlays, clay/guide maps, PBR maps, bake versions, package textures, references) with search, category/view/version filters, current-only toggle, sorting and fullscreen ←/→ viewer.
-- **Iterations compare:** latest preview side-by-side in 3D with any earlier bake version (`package/preview_v<N>.glb`).
-- **Packaging & sharing:** self-contained textured `preview.glb`, texture maps, manifest, contact sheet and sanitized static HTML share bundle.
-- **Workbench:** node graph with hover explanations, context-only stage inspector, live SSE log/latency banner, run management (create/delete), movable workspace folder, key/Blender settings with graceful restart.
+| | |
+|---|---|
+| ![Textured Spaceship in the 3D viewer](docs/img/showcase-3d.png) | ![Textured Spaceship close-up](docs/img/showcase-detail.png) |
+| ![Textured side view](docs/img/showcase-side.png) | ![Clay guide of the mesh](docs/img/showcase-clay.png) |
+| ![Baked PBR maps: BaseColor, Roughness, Metallic, AO, Normal](docs/img/showcase-maps.png) | |
 
-## Quick start
+## Features
 
-Requirements: Python 3.12+ recommended (3.11 works with the optional Blender fallback for FBX/GLB); Node 20+ only when rebuilding the frontend.
+* **Native mesh import — no Blender needed:** OBJ, FBX, GLB/GLTF, STL, PLY and USD/USDA/USDC/USDZ are loaded natively (Assimp + OpenUSD); STL and other UV-less meshes get an automatic xatlas UV atlas. Blender stays optional as a fallback for exotic formats.
+* **Geometry preparation:** automatic camera plan, shared-scale clay guides, material-ID / depth / normal guide passes and a clay 3D preview.
+* **Style look sheet:** one generated turnaround sheet defines palette and materials and is attached to every view prompt as the look reference.
+* **Batched, guided views:** each view is generated from its clay guide (first, authoritative image), the matching style-sheet panel and overlapping accepted views. Accept, reject or retry any single view, or retry the whole set.
+* **Registration & acceptance:** flood-fill silhouette extraction, per-axis framing fit, IoU scoring and red/green overlays. Accepted views get a green card border, rejected ones red.
+* **Three PBR providers, per-map control:** `derived` (free local heuristics), `image` (an adaptive N-cell map sheet generated by your image provider) or `fal` (hosted PATINA). Toggle roughness / metallic / normal / AO / height individually; unselected or missing channels fall back to `derived`.
+* **PBR acceptance step:** cloud PBR maps are reviewed per view before baking — accept, reject → derived, retry, or accept all. Derived maps pass automatically.
+* **Confidence-aware bake:** z-buffer visibility, frontality / edge / footprint weighting, outlier rejection, per-texel best-view detail, correct per-channel sampling and normal reconstruction. Free and repeatable.
+* **Live map remap in 3D:** tune roughness/metallic ranges, normal/AO strength and basecolor brightness/contrast directly in the 3D preview, then apply into the baked maps.
+* **Gallery & iterations:** browse every image artifact with search, filters and a fullscreen viewer; compare the latest preview against any earlier bake version side by side in 3D.
+* **Packaging & sharing:** self-contained `preview.glb`, per-map textures, manifest, contact sheet and a sanitized static HTML share report.
+* **Workbench:** node graph with hover explanations, context-only stage inspector, live SSE logs, run management, movable workspace folder and key settings.
+
+## Requirements
+
+FastTexture runs on CPU — there is no GPU or local model to install. You only need Python (3.12+ recommended) and, if you want to rebuild the web UI, Node 20+.
+
+* **Python:** 3.12+ (3.11 works, with the optional Blender fallback for FBX/GLB since the Assimp wheel is 3.12+).
+* **Node 20+:** only to run `npm run build` in `ui/`; a prebuilt `ui/dist` is used at runtime.
+* **API keys (optional):** only needed for cloud providers. The offline demo and the `derived` PBR provider work with no keys at all.
+* **Blender (optional):** only as a fallback converter for mesh formats outside the native list.
+
+## Getting Started
+
+### 1. Installation
+
+This project uses [uv](https://docs.astral.sh/uv/) to manage Python and dependencies.
 
 ```powershell
 git clone https://github.com/luk4m4repo/FastTexture.git
 cd FastTexture
 uv venv
 uv pip install -e ".[dev]"
-uv run pytest
 ```
 
 Build the web UI:
@@ -45,20 +62,31 @@ npm run build
 cd ..
 ```
 
-Run the offline demo and open the workbench:
+Run the offline demo (bundled Spaceship sample, full 14-stage pipeline, ~1 minute, zero paid calls) and open the workbench:
 
 ```powershell
 uv run fasttexture demo
 uv run fasttexture ui
 ```
 
-Open `http://127.0.0.1:8765`. The CLI demo runs the whole 14-stage pipeline offline on the bundled Spaceship sample (around a minute, zero paid calls). The UI **Runs → Launch offline demo** button creates the same bundled Spaceship demo run for step-by-step inspection. `fasttexture demo --sample synthetic` runs a tiny synthetic sphere instead (used by automated tests).
+Open `http://127.0.0.1:8765`. In the UI, **Runs → Offline demo** creates the same bundled Spaceship run for step-by-step inspection. `fasttexture demo --sample synthetic` runs a tiny synthetic sphere instead (used by automated tests).
 
-The offline demo replays bundled latest images from the Spaceship sample (mesh, art direction, latest look sheet and one latest image per view — no iteration history). The `demo` provider is explicitly offline; provenance records the images as bundled/pre-generated, never paid.
+### 2. How it Works
 
-## Configure API keys
+FastTexture needs three inputs:
+1. **A mesh:** OBJ, FBX, GLB/GLTF, STL, PLY or USD/USDA/USDC/USDZ. UVs are used when present; STL/UV-less meshes get an xatlas atlas.
+2. **Reference images (optional):** what the asset should look like.
+3. **Art direction:** a short text description of palette, materials and mood.
 
-FastTexture reads keys from process environment variables or local `.env` files. The intended persistent location is `~/.fasttexture/.env`:
+From there the pipeline runs as a controlled state machine: geometry prep → style look sheet → view generation → registration → PBR maps → PBR acceptance → bake → coverage → package → share. Every paid call is idempotent, budget-limited and recorded with provenance (provider, model, prompt/reference hashes, seed, timestamp).
+
+Choose the PBR provider that fits your setup:
+
+* **`derived`:** deterministic local heuristics. Free, repeatable, always available — good baseline and the fallback for missing channels.
+* **`image`:** the same image provider as the views generates a per-view PBR sheet, sized to the maps you selected. Uses your existing image provider key.
+* **`fal` (PATINA):** hosted image-to-PBR maps billed per view through `FAL_KEY`; sends only the selected supported maps.
+
+Configure API keys either through local `.env` files or **Settings → Integrations & local settings** in the UI (write-only; existing values are never sent back). The persistent location is `~/.fasttexture/.env`:
 
 ```powershell
 Copy-Item .env.example "$HOME\.fasttexture\.env"
@@ -71,41 +99,7 @@ GEMINI_API_KEY=...
 FAL_KEY=...
 ```
 
-Or use **Settings → Integrations & local settings** in the web UI to save the Blender executable path and API keys (write-only; existing values are never sent back) and **Restart FastTexture** to reload. Precedence: explicit `FASTTEXTURE_ENV_FILE`, launch-directory `.env`, `FASTTEXTURE_HOME/.env` (default `~/.fasttexture/.env`), then process environment.
-
-## Workspace folder
-
-Runs, uploads and inbox live under the **workspace** folder — default `~/.fasttexture`, overridable with `FASTTEXTURE_WORKSPACE` (which also locks the UI field).
-
-**Settings → Workspace folder** shows the current/default folder and lets you change it to any absolute, writable folder (e.g. `D:\FastTextureRuns`). Saving can copy existing `runs`, `uploads` and `inbox` to the new location; nothing is deleted from the old folder. App configuration and keys stay in the control home (`~/.fasttexture` or `FASTTEXTURE_HOME`) so moving runs never loses credentials. Changes apply immediately without restart.
-
-## A real run
-
-1. **New run:** upload a mesh (OBJ, FBX, GLB/GLTF, STL, USD/USDA/USDC/USDZ — no Blender required), reference images and art direction. Pick image provider, PBR provider and budget. The mesh can be replaced later from the Intake node.
-2. **Next — Prepare geometry:** clay guides, cameras and 3D clay preview (free).
-3. **Next — Generate look sheet:** one image defining palette/materials. Inspect it; scenes can be regenerated by retrying.
-4. **Next — Generate all views:** every view generated in one batch with live log streaming. Review the set in **Views** / **Gallery**: Retry regenerates a single view immediately, Reject excludes it, Accept keeps it; Registration overlays show silhouette alignment. **Retry all views** redoes the whole set.
-5. **Next — Compute PBR:** `derived` (free), `image` (one extra image call per view, 2×2 map sheet) or `fal` (PATINA).
-6. **PBR Acceptance:** review cloud PBR thumbnails per view; accept/reject(→derived)/retry; Accept all; then Next.
-7. **Next — Bake:** 1024² atlas by default, free and repeatable. Tune maps live in **3D model → Map remap**, then **Apply & re-bake maps**.
-8. **Next — Coverage → Package → Share:** exports `package/preview.glb`, per-version `preview_v<N>.glb`, `package/textures/*.png`, `manifest.md`, contact sheet, and a sanitized static `share/` report.
-9. Use **Iterations** to compare latest vs any earlier bake version in 3D, and **Gallery** to browse every image artifact with filters.
-
-Final exports live in the run folder:
-
-```text
-<workspace>/runs/<run-id>/
-  package/preview.glb                 self-contained textured model
-  package/textures/<asset>_*.png      BaseColor, Normal (OpenGL +Y), Roughness, Metallic, AO
-  package/manifest.md                 provenance, budget, atlas stats
-  share/index.html                    read-only static report (open directly or python serve.py)
-```
-
-![FastTexture static share report](docs/img/share-report.png)
-
-Equivalent CLI: `fasttexture new`, `next`, `retry --view`, `bake`, `package`, `share`, `status`, `demo`.
-
-## Providers
+Precedence: explicit `FASTTEXTURE_ENV_FILE`, launch-directory `.env`, `FASTTEXTURE_HOME/.env` (default `~/.fasttexture/.env`), then process environment.
 
 | Provider | Purpose | Configuration |
 |---|---|---|
@@ -113,21 +107,47 @@ Equivalent CLI: `fasttexture new`, `next`, `retry --view`, `bake`, `package`, `s
 | `gemini` | Nano Banana 3 through direct Gemini API | `GEMINI_API_KEY` |
 | `web` / `web_manual` | Operator-assisted Gemini web queue | No key, no paid API calls |
 | `fal` (PBR) | Hosted PATINA image-to-PBR maps (paid per view) | `FAL_KEY` |
-| `image` (PBR) | Same image provider as the views creates a 2×2 PBR map sheet | uses active image provider key |
+| `image` (PBR) | Image provider generates a PBR sheet per view | uses active image provider key |
 | `derived` (PBR) | Deterministic local PBR fallback | No credentials; always available |
 | `demo` | Offline bundled Spaceship replay / synthetic test provider | No credentials; paid calls = 0 |
 
-Provider, model, prompt/reference hashes, seed, timestamp, errors, budget and provenance are recorded per run/artifact. See [docs/providers.md](docs/providers.md) and [docs/manual-web-mode.md](docs/manual-web-mode.md).
+### 3. Usage: The Web Workbench
 
-## Web workbench
+![FastTexture workbench](docs/img/workbench.png)
 
-- **Runs:** cards with preview/status/next action, search-free run list, delete run (with confirmation; refuses while an action is running), Launch offline demo (bundled Spaceship).
-- **Workbench:** node graph (14 stages) with hover tooltips and selectable stage-only inspector; top-bar **Next** with short state-aware label, live activity banner and SSE logs.
-- **Inspector:** only shows the selected stage's controls when a node is selected (views, retry all, bake/package/share actions, PBR acceptance, art direction) and general run controls otherwise (continue, provider/seed/max paid calls, views, provenance).
-- **Preview tabs:** Gallery (all images + filters + fullscreen viewer), 3D model (GLB viewer + live map remap), Iterations (latest vs any bake version in 3D), Views, UV atlas, Coverage, Logs.
-- **Settings:** provider flags, Blender path, write-only API keys, movable workspace folder, restart, bake defaults, workspace health.
+**Workflow Steps:**
+1. **New run:** upload a mesh, reference images and art direction. Pick image provider, PBR provider and budget. The mesh can be replaced later from the Intake node (all downstream artifacts become stale).
+2. **Next — Prepare geometry:** clay guides, cameras and clay 3D preview (free).
+3. **Next — Generate look sheet:** one image defining palette/materials. Inspect it; retry if needed.
+4. **Next — Generate all views:** every view generated in one batch with live SSE logs. Review in **Views** / **Gallery**: retry, reject or accept individual views; registration overlays show alignment. **Retry all views** redoes the set.
+5. **Next — Compute PBR:** pick `derived`, `image` or `fal` and toggle which maps to generate in the PBR node. Changing provider or maps invalidates cached PBR.
+6. **PBR Acceptance:** review cloud PBR thumbnails per view; accept, reject (→ derived) or retry; then Next.
+7. **Next — Bake:** 1024² atlas by default, free and repeatable. Tune maps live in **3D model → Map remap**, then **Apply & re-bake maps**.
+8. **Next — Coverage → Package → Share:** exports the GLB, textures, manifest, contact sheet and static share report. Use **Iterations** and **Gallery** to inspect everything.
 
-## Geometry import
+**Result:** final exports live in the run folder:
+
+```text
+<workspace>/runs/<run-id>/
+  package/preview.glb                 self-contained textured model
+  package/textures/<asset>_*.png      BaseColor, Normal (OpenGL +Y), Roughness, Metallic, AO
+  package/manifest.md                 provenance, budget, atlas stats
+  share/index.html                    read-only static report
+```
+
+![FastTexture static share report](docs/img/share-report.png)
+
+Equivalent CLI: `fasttexture new`, `next`, `retry --view`, `bake`, `package`, `share`, `status`, `demo`.
+
+## Advanced Usage
+
+For more detail read [docs/architecture.md](docs/architecture.md), [docs/run-format.md](docs/run-format.md), [docs/api.md](docs/api.md), [docs/providers.md](docs/providers.md) and [docs/threat-model.md](docs/threat-model.md).
+
+### Workspace folder
+
+Runs, uploads and inbox live under the **workspace** folder — default `~/.fasttexture`, overridable with `FASTTEXTURE_WORKSPACE` (which also locks the UI field). **Settings → Workspace folder** lets you point it at any absolute writable folder and optionally copy existing `runs`, `uploads` and `inbox` there. Config and keys stay in the control home (`~/.fasttexture` or `FASTTEXTURE_HOME`) so moving runs never loses credentials.
+
+### Geometry import
 
 | Format | Loader | Notes |
 |---|---|---|
@@ -139,29 +159,33 @@ Provider, model, prompt/reference hashes, seed, timestamp, errors, budget and pr
 | `.usd` / `.usda` / `.usdc` / `.usdz` | OpenUSD (`usd-core`) | prim transforms, units, triangulation, UVs, normals, material binding names |
 | anything else | optional Blender fallback | only if `FASTTEXTURE_BLENDER` / Settings path is configured |
 
-## Current limitations
+### Running Tests
 
-- Direct geometry import supports OBJ, FBX, GLB/GLTF, STL, PLY and USD/USDA/USDC/USDZ natively; STL without UVs is auto-unwrapped with xatlas. Blender is optional (only needed as a fallback for formats outside that list); USD point-instancer/instancing setups are not expanded.
-- Built-in upscaling to 4K/8K is not implemented yet; bake atlas default is 1024² (source views are 1024²). A lightweight Real-ESRGAN + deterministic data-map upscaler is planned.
-- Neural/AI PBR is an estimate; cloud PBR (image/fal) requires review in PBR Acceptance, and derived fallbacks are used for missing channels.
-- Generated-view consistency is guided and checked, not mathematically guaranteed; use Retry/Reject where needed.
-- Manual web mode deliberately does not automate login, CAPTCHA or browser scraping.
-- The node graph is a controlled pipeline editor, not a general visual-programming environment.
-
-## Architecture & security
-
-```text
-FastAPI / CLI
-   -> Run controller (typed state, budgets, idempotency, PBR review)
-   -> Geometry engine -> view packets -> image providers -> registration
-   -> PBR providers (derived / image / fal) -> PBR acceptance -> surface baker
-   -> Coverage -> Package (GLB, textures, manifest) -> Share (static report)
+```powershell
+uv run ruff check src tests examples
+uv run pytest
 ```
 
-Read [docs/architecture.md](docs/architecture.md), [docs/run-format.md](docs/run-format.md), [docs/api.md](docs/api.md) and [docs/threat-model.md](docs/threat-model.md).
+### Current limitations
 
-FastTexture binds to `127.0.0.1` by default. API keys stay server-side in the control home; file access is workspace-jailed; uploads are limited; paid calls are idempotent and budget-limited; share exports are sanitized. See [SECURITY.md](SECURITY.md).
+* Built-in upscaling to 4K/8K is not implemented yet; bake atlas default is 1024² (source views are 1024²). A lightweight Real-ESRGAN + deterministic data-map upscaler is planned.
+* USD point-instancers / instanced prototypes are not expanded.
+* Neural/AI PBR is an estimate; cloud PBR (image/fal) requires review in PBR Acceptance, and derived fallbacks cover missing channels.
+* Generated-view consistency is guided and checked, not mathematically guaranteed; use Retry/Reject where needed.
+* Manual web mode deliberately does not automate login, CAPTCHA or browser scraping.
+* The node graph is a controlled pipeline editor, not a general visual-programming environment.
 
-## License
+## Licensing and Permissions
 
-Apache-2.0. See [LICENSE](LICENSE).
+FastTexture is licensed under the [Apache License 2.0](LICENSE). You can use it, modify it and redistribute it (including commercially) under the terms of that license. FastTexture binds to `127.0.0.1` by default; API keys stay server-side in the control home, file access is workspace-jailed, uploads are limited, paid calls are idempotent and budget-limited, and share exports are sanitized. See [SECURITY.md](SECURITY.md).
+
+## Acknowledgements and Licensing
+
+FastTexture builds on several open-source projects. Thanks to their authors:
+
+* **Assimp** (`assimp-py`) — native FBX, GLB/GLTF, STL, PLY and DAE import (BSD-3-Clause).
+* **OpenUSD** (`usd-core`) — native USD/USDA/USDC/USDZ parsing (Apache-2.0 with USD's modified Apache terms).
+* **xatlas** — automatic UV atlas generation for meshes without UVs (MIT).
+* **trimesh** — mesh utilities used in tests and tooling (MIT).
+* **FastAPI**, **Three.js** and the other Python/JS dependencies listed in `pyproject.toml` and `ui/package.json`.
+* Optional cloud providers: OpenCode / Gemini image models (Nano Banana 3) and fal PATINA — usage is governed by their own terms and billing.
