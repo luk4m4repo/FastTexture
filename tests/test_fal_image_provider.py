@@ -90,7 +90,7 @@ def test_fal_kontext_single_ref_field_and_trim(tmp_path: Path):
 
 
 def test_fal_failed_job_redacts_secret(tmp_path: Path):
-    secret = "fal-secret-key-123456"
+    fake_echo = "fal-unit-fake-000000000000"
     calls = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -103,14 +103,14 @@ def test_fal_failed_job_redacts_secret(tmp_path: Path):
             })
         calls["n"] += 1
         if url.endswith("/status"):
-            return httpx.Response(200, json={"status": "FAILED", "error": f"bad key {secret}"})
+            return httpx.Response(200, json={"status": "FAILED", "error": f"bad credential {fake_echo}"})
         return httpx.Response(404)
 
-    prov = FalImageProvider(get_spec("fal"), api_key=secret,
+    prov = FalImageProvider(get_spec("fal"), api_key=fake_echo,
                             transport=httpx.MockTransport(handler), sleep=lambda _s: None)
     with pytest.raises(ProviderError) as exc_info:
         prov.generate(ImageRequest(prompt="x", refs=_refs(tmp_path, 1)))
-    assert secret not in exc_info.value.message
+    assert fake_echo not in exc_info.value.message
     assert "failed" in exc_info.value.message.lower()
 
 
