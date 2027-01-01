@@ -121,8 +121,6 @@ Precedence: explicit `FASTTEXTURE_ENV_FILE`, launch-directory `.env`, `FASTTEXTU
   share/index.html                    read-only static report
 ```
 
-![FastTexture static share report](docs/img/share-report.png)
-
 Equivalent CLI: `fasttexture new`, `next`, `retry --view`, `bake`, `package`, `share`, `status`, `demo`.
 
 ## Advanced Usage
