@@ -29,23 +29,49 @@ from ..base import (
     now_iso,
 )
 
-PBR_SHEET_PROMPT = """You are a PBR material-map generator for a 3D texturing pipeline.
+PBR_MAP_ORDER = ("roughness", "metallic", "ao", "normal", "height")
 
-The attached image is a rendered view of a textured 3D object on a plain dark
-background. Produce ONE square image in a 2x2 grid of equal quadrants with no
-text, no labels, no gutters and no borders:
+_MAP_DESC = {
+    "roughness": "roughness map as grayscale (mid-gray = matte, dark = glossy)",
+    "metallic": "metallic map as grayscale (white = bare metal, black = non-metal)",
+    "ao": "ambient occlusion map as grayscale (white = open, dark = crevices)",
+    "normal": ("tangent-space normal map (RGB, OpenGL Y+ convention, mostly "
+               "blue-violet; flat surface = (128,128,255))"),
+    "height": "height map as grayscale (white = raised, black = recessed)",
+}
 
-- TOP-LEFT: roughness map as grayscale. Mid-gray = matte surface, dark = glossy.
-- TOP-RIGHT: metallic map as grayscale. White = bare metal, black = non-metal.
-- BOTTOM-LEFT: ambient occlusion map as grayscale. White = open, dark = crevices.
-- BOTTOM-RIGHT: tangent-space normal map (RGB, OpenGL Y+ convention, mostly
-  blue-violet: flat surface = (128,128,255)).
 
-Every quadrant must be PIXEL-ALIGNED to the attached image: the same framing,
-the same object silhouette and the same positions of all parts. Keep the dark
-background black for the grayscale maps and flat (128,128,255) for the normal
-map background. Do not redraw the object, do not add text, do not change the
-camera or framing."""
+def sheet_layout(maps: list[str]) -> tuple[int, int]:
+    """Return (cols, rows) used for a PBR map sheet with the selected maps."""
+    n = max(1, len(maps))
+    if n == 1:
+        return 1, 1
+    cols = 2 if n <= 4 else 3
+    return cols, (n + cols - 1) // cols
+
+
+def build_pbr_sheet_prompt(selected: list[str]) -> str:
+    maps = [m for m in PBR_MAP_ORDER if m in set(selected)] or list(PBR_MAP_ORDER[:4])
+    cols, rows = sheet_layout(maps)
+    positions: list[str] = []
+    for i, m in enumerate(maps):
+        r, c = divmod(i, cols)
+        pos = f"row {r + 1}, column {c + 1}"
+        positions.append(f"- {pos}: {_MAP_DESC[m]}")
+    grid = f"{cols}-column x {rows}-row grid" if len(maps) > 1 else "single full image"
+    return (
+        "You are a PBR material-map generator for a 3D texturing pipeline.\n\n"
+        "The attached image is a rendered view of a textured 3D object on a plain "
+        f"dark background. Produce ONE square image in a {grid} of equal cells with "
+        "no text, no labels, no gutters and no borders:\n\n"
+        + "\n".join(positions)
+        + "\n\n"
+        "Every cell must be PIXEL-ALIGNED to the attached image: the same framing, "
+        "the same object silhouette and the same positions of all parts. Keep the "
+        "dark background black for grayscale maps and flat (128,128,255) for the "
+        "normal map background. Do not redraw the object, do not add text, do not "
+        "change the camera or framing."
+    )
 
 
 class ImageAiPBR(PBRProvider):
@@ -80,8 +106,15 @@ class ImageAiPBR(PBRProvider):
             raise ProviderError(f"{provider_name}: not available", provider=self.name)
 
         image_path = Path(req.image_path)
+        requested = req.meta.get("pbr_maps")
+        if requested:
+            selected = [m for m in PBR_MAP_ORDER if m in set(requested)]
+        else:
+            selected = ["roughness", "metallic", "ao", "normal"]
+        if not selected:
+            raise ProviderError("image PBR: no maps selected", provider=self.name)
         img_req = ImageRequest(
-            prompt=PBR_SHEET_PROMPT,
+            prompt=build_pbr_sheet_prompt(selected),
             refs=[image_path],
             seed=req.seed,
             aspect="1:1",
@@ -100,7 +133,7 @@ class ImageAiPBR(PBRProvider):
             raise ProviderError(f"{provider_name}: returned no image for PBR map sheet",
                                 provider=self.name)
 
-        channels = split_pbr_sheet(res.data)
+        channels = split_pbr_sheet(res.data, selected)
         if not channels:
             raise ProviderError("image PBR: could not decode generated map sheet",
                                 provider=self.name)
@@ -122,36 +155,44 @@ class ImageAiPBR(PBRProvider):
                          cost_usd=prov["cost_usd"])
 
 
-def split_pbr_sheet(data: bytes) -> dict[str, np.ndarray]:
-    """Split the 2x2 AI map sheet into roughness / metallic / ao / normal."""
+def split_pbr_sheet(data: bytes,
+                    selected: list[str] | None = None) -> dict[str, np.ndarray]:
+    """Split the AI map sheet into the requested PBR channels."""
     try:
         img = Image.open(io.BytesIO(data)).convert("RGB")
     except Exception:
         return {}
+    if selected is None:
+        maps = ["roughness", "metallic", "ao", "normal"]
+    else:
+        maps = [m for m in PBR_MAP_ORDER if m in set(selected)]
+    if not maps:
+        maps = ["roughness", "metallic", "ao", "normal"]
     img = _square(img)
     w, h = img.size
-    qw, qh = w // 2, h // 2
-    # small inset to dodge quadrant boundary bleed
+    cols, rows = sheet_layout(maps)
+    cw, ch = w // cols, h // rows
+    # small inset to dodge cell boundary bleed
     mx, my = max(2, w // 100), max(2, h // 100)
 
-    def crop(x0: int, y0: int) -> Image.Image:
-        c = img.crop((x0 + mx, y0 + my, x0 + qw - mx, y0 + qh - my))
-        # restore exact quadrant size so normalized coords match the view
-        return c.resize((qw, qh), Image.Resampling.BICUBIC)
+    def crop(col: int, row: int) -> Image.Image:
+        x0, y0 = col * cw, row * ch
+        c = img.crop((x0 + mx, y0 + my, x0 + cw - mx, y0 + ch - my))
+        # restore exact cell size so normalized coords match the view
+        return c.resize((cw, ch), Image.Resampling.BICUBIC)
 
     out: dict[str, np.ndarray] = {}
-    rough = np.asarray(crop(0, 0).convert("L"), dtype=np.uint8)
-    metal = np.asarray(crop(qw, 0).convert("L"), dtype=np.uint8)
-    ao = np.asarray(crop(0, qh).convert("L"), dtype=np.uint8)
-    normal_rgb = np.asarray(crop(qw, qh).convert("RGB"), dtype=np.uint8)
-
-    out["roughness"] = rough
-    out["metallic"] = metal
-    out["ao"] = ao
-    # Normal map sanity: must be blue-dominant (tangent space Z up).
-    rgb_f = normal_rgb.astype(np.float32)
-    if rgb_f[..., 2].mean() > max(rgb_f[..., 0].mean(), rgb_f[..., 1].mean()) + 10:
-        out["normal"] = normal_rgb
+    for i, name in enumerate(maps):
+        r, c = divmod(i, cols)
+        cell = crop(c, r)
+        if name == "normal":
+            normal_rgb = np.asarray(cell.convert("RGB"), dtype=np.uint8)
+            # Normal map sanity: must be blue-dominant (tangent space Z up).
+            rgb_f = normal_rgb.astype(np.float32)
+            if rgb_f[..., 2].mean() > max(rgb_f[..., 0].mean(), rgb_f[..., 1].mean()) + 10:
+                out["normal"] = normal_rgb
+        else:
+            out[name] = np.asarray(cell.convert("L"), dtype=np.uint8)
     return out
 
 

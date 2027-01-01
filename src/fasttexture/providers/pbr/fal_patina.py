@@ -78,6 +78,20 @@ class FalPatinaPBR(PBRProvider):
             with ProviderCall(prov), httpx.Client(timeout=self.timeout, transport=self._transport) as client:
                 image_ref = self._input_image(client, str(req.image_path))
                 body: dict[str, Any] = {"image_url": image_ref}
+                selected = req.meta.get("pbr_maps")
+                if selected:
+                    fal_names = {"roughness": "roughness", "metallic": "metalness",
+                                 "normal": "normal", "height": "height",
+                                 "basecolor": "basecolor"}
+                    maps = [fal_names[m] for m in selected if m in fal_names]
+                    if not maps:
+                        raise ProviderError(
+                            "fal PATINA does not generate the selected map(s) "
+                            f"({', '.join(str(m) for m in selected)}); supported: "
+                            "roughness, metallic, normal, height",
+                            provider=self.name,
+                        )
+                    body["maps"] = maps
                 if req.seed:
                     body["seed"] = int(req.seed)
                 submit = client.post(f"{QUEUE_BASE}/{self.model}", json=body, headers=headers)

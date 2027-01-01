@@ -71,6 +71,7 @@ class SettingsBody(BaseModel):
 
     provider: str | None = None
     pbr_provider: str | None = None
+    pbr_maps: list[str] | None = None
     seed: int | None = None
     bake: dict[str, Any] | None = None
     max_paid_calls: int | None = Field(default=None, ge=0, le=500)
@@ -290,6 +291,40 @@ def create_app() -> FastAPI:
         except OSError:
             pass
         return {"deleted": run_id}
+
+    @app.post("/api/runs/{run_id}/mesh", dependencies=[Depends(check_token)])
+    async def post_replace_mesh(run_id: str, file: UploadFile = File(...)) -> dict[str, Any]:
+        store = _store(run_id)
+        if active_action(run_id):
+            raise HTTPException(status_code=409,
+                                detail="action still running on this run; wait before replacing the mesh")
+        clean = validate_upload_name(file.filename or "mesh.obj")
+        ext = Path(clean).suffix.lower()
+        if ext not in {".obj", ".fbx", ".glb", ".gltf"}:
+            raise HTTPException(status_code=400, detail="mesh must be .obj, .fbx, .glb or .gltf")
+        dest = store.dir / "inputs" / clean
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        size = 0
+        try:
+            with open(dest, "wb") as out:
+                while True:
+                    chunk = await file.read(1 << 20)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > MAX_UPLOAD_BYTES:
+                        raise HTTPException(status_code=413,
+                                            detail=f"{clean}: exceeds {MAX_UPLOAD_BYTES // (1 << 20)} MB limit")
+                    out.write(chunk)
+            if size == 0:
+                raise HTTPException(status_code=400, detail="empty mesh file")
+            ctrl = _controller(run_id)
+            ctrl.replace_mesh(dest.relative_to(store.dir).as_posix())
+        except FastTextureError as exc:
+            raise HTTPException(status_code=400, detail=sanitize(exc.message)) from exc
+        data = serialize_run_doc(store.load(), store.dir)
+        data["message"] = "mesh replaced — downstream stages cleared"
+        return data
 
     @app.get("/api/runs/{run_id}/gallery")
     async def get_gallery(run_id: str) -> dict[str, Any]:

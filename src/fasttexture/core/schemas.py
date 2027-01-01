@@ -64,6 +64,9 @@ class ImageProviderName(StrEnum):
     DEMO = "demo"
 
 
+PBR_MAP_KEYS: tuple[str, ...] = ("roughness", "metallic", "normal", "ao", "height")
+
+
 class PBRProviderName(StrEnum):
     DERIVED = "derived"
     IMAGE = "image"   # same image provider/key as the views (AI PBR map sheet)
@@ -127,6 +130,9 @@ class RunSettings(BaseModel):
 
     provider: ImageProviderName = ImageProviderName.DEMO
     pbr_provider: PBRProviderName = PBRProviderName.DERIVED
+    pbr_maps: list[str] = Field(
+        default_factory=lambda: ["roughness", "metallic", "normal", "ao"]
+    )
     seed: int = 0
     views: int = 10                       # 6 or 10
     clay_resolution: int = 512

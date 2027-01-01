@@ -100,6 +100,8 @@ Final exports live in the run folder:
   share/index.html                    read-only static report (open directly or python serve.py)
 ```
 
+![FastTexture static share report](docs/img/share-report.png)
+
 Equivalent CLI: `fasttexture new`, `next`, `retry --view`, `bake`, `package`, `share`, `status`, `demo`.
 
 ## Providers

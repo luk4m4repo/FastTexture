@@ -417,7 +417,7 @@ export default function Dashboard() {
             Refresh
           </ActionButton>
           <ActionButton variant="success" icon="▶" busy={demoBusy} onClick={launchDemo}>
-            Launch offline demo
+            Offline demo
           </ActionButton>
           <ActionButton variant="primary" icon="＋" onClick={() => setDialogOpen(true)}>
             New run
@@ -425,17 +425,6 @@ export default function Dashboard() {
         </div>
       </div>
 
-      <div className="demo-strip">
-        <span className="demo-strip-icon" aria-hidden="true">◈</span>
-        <div>
-          <strong>Try the pipeline with zero setup.</strong>{' '}
-          The offline demo runs the full 14-stage graph on the bundled Spaceship sample
-          (latest look sheet + views only) — no provider keys, no paid calls.
-        </div>
-        <ActionButton variant="success" busy={demoBusy} onClick={launchDemo}>
-          Launch offline demo
-        </ActionButton>
-      </div>
 
       {runsError && (
         <div className="banner error" role="alert">
@@ -466,7 +455,7 @@ export default function Dashboard() {
           action={
             <div className="empty-actions">
               <ActionButton variant="success" busy={demoBusy} onClick={launchDemo}>
-                Launch offline demo
+                Offline demo
               </ActionButton>
               <ActionButton variant="primary" onClick={() => setDialogOpen(true)}>
                 New run

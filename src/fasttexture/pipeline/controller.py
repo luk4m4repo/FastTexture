@@ -924,21 +924,38 @@ class RunController:
                 changed.append("provider")
                 if doc.style_sheet or any(v.generated for v in doc.views):
                     stale = self.store.mark_stale(doc, ["style_draft"])
+        pbr_invalidate = False
         if "pbr_provider" in payload and payload["pbr_provider"] is not None:
             new_pbr = PBRProviderName(payload["pbr_provider"])
             if new_pbr != doc.settings.pbr_provider:
                 doc.settings.pbr_provider = new_pbr
                 changed.append("pbr_provider")
-                # Invalidate cached PBR packets so the new provider is actually
-                # used on the next PBR pass (otherwise views keep old packets).
-                if any(v.pbr for v in doc.views):
-                    for v in doc.views:
-                        v.pbr = None
-                    if doc.state in {RunState.PBR, RunState.PBR_REVIEW, RunState.BAKE,
-                                     RunState.COVERAGE, RunState.PACKAGE, RunState.SHARE,
-                                     RunState.DONE, RunState.VIEWS}:
-                        doc.state = RunState.PBR
-                    changed.append("pbr_recompute")
+                pbr_invalidate = True
+        if "pbr_maps" in payload and payload["pbr_maps"] is not None:
+            from ..core.schemas import PBR_MAP_KEYS
+
+            raw_maps = [str(m).strip().lower() for m in payload["pbr_maps"]]
+            unknown = [m for m in raw_maps if m not in PBR_MAP_KEYS]
+            if unknown:
+                raise ValidationError(
+                    f"unknown PBR map(s): {', '.join(unknown)} (choose from {', '.join(PBR_MAP_KEYS)})")
+            normalized = [m for m in PBR_MAP_KEYS if m in raw_maps]
+            if not normalized:
+                raise ValidationError("select at least one PBR map to generate")
+            if normalized != doc.settings.pbr_maps:
+                doc.settings.pbr_maps = normalized
+                changed.append("pbr_maps")
+                pbr_invalidate = True
+        if pbr_invalidate and any(v.pbr for v in doc.views):
+            # Invalidate cached PBR packets so the new provider/map selection is
+            # actually used on the next PBR pass (otherwise views keep old packets).
+            for v in doc.views:
+                v.pbr = None
+            if doc.state in {RunState.PBR, RunState.PBR_REVIEW, RunState.BAKE,
+                             RunState.COVERAGE, RunState.PACKAGE, RunState.SHARE,
+                             RunState.DONE, RunState.VIEWS}:
+                doc.state = RunState.PBR
+            changed.append("pbr_recompute")
         if payload.get("seed") is not None:
             doc.settings.seed = int(payload["seed"])
             changed.append("seed")
@@ -970,6 +987,58 @@ class RunController:
         return {"changed": changed, "stale_nodes": stale,
                 "settings": doc.settings.model_dump(mode="json"),
                 "next_action": doc.next_action}
+
+    def replace_mesh(self, rel_mesh_path: str) -> dict[str, Any]:
+        """Swap the run's mesh and clear every downstream output (back to intake)."""
+        import shutil
+
+        doc = self.store.load()
+        src = safe_join(self.dir, rel_mesh_path)
+        if not src.is_file():
+            raise ValidationError(f"mesh file missing: {rel_mesh_path}")
+        if src.suffix.lower() not in {".obj", ".fbx", ".glb", ".gltf"}:
+            raise ValidationError("mesh must be .obj, .fbx, .glb or .gltf")
+        prev_name = doc.asset.name
+        for sub in ("geometry", "view_packets", "generated_views", "pbr_packets",
+                    "bake", "package", "share", "coverage", "preview", "previews"):
+            shutil.rmtree(self.dir / sub, ignore_errors=True)
+        inputs = self.dir / "inputs"
+        if inputs.is_dir():
+            for p in inputs.glob("*_converted.*"):
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+        doc.asset = _asset_info(prev_name, src, self.dir)
+        doc.asset.name = prev_name or doc.asset.name
+        doc.state = RunState.INTAKE
+        doc.style_sheet = None
+        doc.style_approved = False
+        doc.bakes = []
+        doc.latest_bake = None
+        doc.latest_preview_glb = None
+        doc.coverage = None
+        doc.share = None
+        doc.errors = []
+        doc.stale_nodes = []
+        for v in doc.views:
+            v.generated = None
+            v.registration = None
+            v.pbr = None
+            v.status = ViewStatus.PENDING
+            v.error = None
+            v.note = "mesh replaced"
+            v.version = 0
+            v.generated = None
+            v.provider = None
+            v.cost_usd = 0.0
+            v.job_key = None
+            v.updated_at = _now()
+        self.store.log(doc, f"mesh replaced with {rel_mesh_path} — all downstream output "
+                            "(geometry, views, PBR, bakes, package, share) cleared; back to intake")
+        self._finalize(doc)
+        return {"message": "mesh replaced — downstream stages marked stale/cleared",
+                "state": doc.state.value, "mesh_path": doc.asset.mesh_path}
 
     # ---- retry ------------------------------------------------------------ #
     def _retry(self, doc: RunDoc, *, view: str | None = None, note: str | None = None) -> str:

@@ -186,6 +186,15 @@ export const api = {
       method: 'DELETE',
     }),
 
+  replaceMesh: async (id: string, file: File): Promise<Run> => {
+    const fd = new FormData();
+    fd.append('file', file, file.name);
+    return request<Run>(`/api/runs/${encodeURIComponent(id)}/mesh`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+
   /**
    * Open the SSE progress stream. Returns null when the browser cannot
    * subscribe (callers fall back to polling).

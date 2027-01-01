@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { api } from '../api';
 import ActionButton from '../components/ActionButton';
 import ArtifactImage from '../components/ArtifactImage';
 import EmptyState from '../components/EmptyState';
@@ -297,6 +298,171 @@ function ViewCard({
         </ActionButton>
       </div>
     </article>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Intake: replace mesh                                                */
+/* ------------------------------------------------------------------ */
+
+function MeshReplacePanel({ run }: { run: Run }) {
+  const loadRun = useStore((s) => s.loadRun);
+  const pushToast = useStore((s) => s.pushToast);
+  const [busy, setBusy] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const asset = (run as unknown as { asset?: { mesh_path?: string; name?: string } }).asset;
+  const meshPath = asset?.mesh_path ?? String(run.mesh_path ?? '—');
+
+  async function onFile(file: File | undefined) {
+    if (!file) return;
+    if (!window.confirm(
+      `Replace the current mesh with “${file.name}”?\n\nAll downstream outputs (geometry, generated views, PBR maps, bakes, package, share) will be cleared and the run restarts at Intake.`,
+    )) return;
+    setBusy(true);
+    try {
+      await api.replaceMesh(run.id, file);
+      pushToast('success', 'Mesh replaced — downstream stages cleared; press Next to rebuild geometry.');
+      await loadRun(run.id);
+      await useStore.getState().loadRuns();
+    } catch (err) {
+      pushToast('error', `Mesh replace failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  }
+
+  return (
+    <div className="mesh-replace">
+      <dl className="kv">
+        <div className="kv-row"><dt>current mesh</dt><dd className="mono">{meshPath}</dd></div>
+      </dl>
+      <input
+        ref={inputRef}
+        type="file"
+        accept=".obj,.fbx,.glb,.gltf"
+        style={{ display: 'none' }}
+        onChange={(e) => void onFile(e.target.files?.[0])}
+      />
+      <div className="view-actions">
+        <ActionButton
+          size="sm"
+          variant="primary"
+          busy={busy}
+          onClick={() => inputRef.current?.click()}
+        >
+          ⤓ Replace mesh…
+        </ActionButton>
+      </div>
+      <p className="insp-help">
+        Accepts .obj, .fbx, .glb or .gltf. Replacing clears geometry, view packets,
+        generated views, PBR maps, bakes, package and share so nothing from the old mesh
+        reaches the new result. FBX/GLB/GLTF still need Blender configured at prepare time.
+      </p>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* PBR provider + map toggles                                          */
+/* ------------------------------------------------------------------ */
+
+const PBR_MAP_OPTIONS: Array<[string, string]> = [
+  ['roughness', 'Roughness'],
+  ['metallic', 'Metallic'],
+  ['normal', 'Normal'],
+  ['ao', 'Ambient occlusion'],
+  ['height', 'Height'],
+];
+
+function PbrSettingsPanel({ run }: { run: Run }) {
+  const saveSettings = useStore((s) => s.saveSettings);
+  const actionBusy = useStore((s) => s.actionBusy);
+  const rawMaps = (run as unknown as { settings?: { pbr_maps?: string[] } }).settings?.pbr_maps;
+  const mapsNow = useMemo(
+    () => (Array.isArray(rawMaps) && rawMaps.length ? rawMaps : ['roughness', 'metallic', 'normal', 'ao']),
+    [rawMaps],
+  );
+  const providerNow = String(run.pbr_provider ?? 'derived');
+  const [provider, setProvider] = useState(providerNow);
+  const [maps, setMaps] = useState<string[]>(mapsNow);
+  const [saving, setSaving] = useState(false);
+  const syncKey = `${run.id}:${providerNow}:${mapsNow.join(',')}`;
+  useEffect(() => {
+    setProvider(providerNow);
+    setMaps(mapsNow);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncKey]);
+  const dirty = provider !== providerNow || maps.join(',') !== mapsNow.join(',');
+
+  const toggleMap = (m: string) =>
+    setMaps((cur) => (cur.includes(m) ? cur.filter((x) => x !== m) : [...cur, m]));
+
+  async function save() {
+    if (maps.length === 0) {
+      useStore.getState().pushToast('info', 'Select at least one PBR map.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await saveSettings(run.id, { pbr_provider: provider, pbr_maps: maps });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="pbr-settings">
+      <div className="field">
+        <label className="field-label" htmlFor="pbr-node-provider">PBR provider</label>
+        <select
+          id="pbr-node-provider"
+          className="input"
+          value={provider}
+          onChange={(e) => setProvider(e.target.value)}
+          disabled={saving || Boolean(actionBusy)}
+        >
+          <option value="derived">derived — free local heuristics (always computes all maps)</option>
+          <option value="image">image — same API provider as views (1 paid call / view)</option>
+          <option value="fal">fal — hosted PATINA (paid per view, per map)</option>
+        </select>
+      </div>
+      <div className="field">
+        <span className="field-label">Maps to generate</span>
+        <div className="map-toggles">
+          {PBR_MAP_OPTIONS.map(([key, label]) => (
+            <label key={key} className="toggle-chip">
+              <input
+                type="checkbox"
+                checked={maps.includes(key)}
+                onChange={() => toggleMap(key)}
+                disabled={saving || Boolean(actionBusy)}
+              />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
+        <span className="field-hint">
+          Unselected or unsupported maps fall back to the free deterministic derived maps.
+          {provider === 'fal' && ' fal PATINA supports roughness, metallic, normal, height (no AO).'}
+          {provider === 'image' && ' image generates one combined sheet per view regardless of how many maps are ticked.'}
+          {provider === 'derived' && ' derived always computes every map locally for free.'}
+        </span>
+      </div>
+      <div className="view-actions">
+        <ActionButton
+          size="sm"
+          variant="primary"
+          busy={saving}
+          disabled={!dirty || Boolean(actionBusy)}
+          title="Save PBR provider + selected maps. If PBR packets already exist they are cleared and the run returns to the PBR stage."
+          onClick={() => void save()}
+        >
+          Save PBR settings
+        </ActionButton>
+        {dirty && <span className="muted">unsaved changes</span>}
+      </div>
+    </div>
   );
 }
 
@@ -921,11 +1087,8 @@ export default function Inspector({ run }: Props) {
                 </ActionButton>
               </div>
             )}
-            {selectedNodeId === 'pbr' && (
-              <p className="insp-help">
-                PBR runs on accepted views when you press <strong>Next</strong> (top bar or ← Run controls).
-              </p>
-            )}
+            {selectedNodeId === 'intake' && <MeshReplacePanel run={run} />}
+            {selectedNodeId === 'pbr' && <PbrSettingsPanel run={run} />}
             {selectedNodeId === 'pbr_acceptance' && <PbrReviewPanel run={run} />}
           </div>
         )}
