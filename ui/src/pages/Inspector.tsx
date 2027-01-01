@@ -704,16 +704,6 @@ export default function Inspector({ run }: Props) {
   const saveSettings = useStore((s) => s.saveSettings);
   const runAction = useStore((s) => s.runAction);
   const providerCatalog = useStore((s) => s.providerCatalog);
-  const providerOptions: Array<{ id: string; label: string; available?: boolean; privacy_note?: string }> =
-    providerCatalog.length > 0
-      ? providerCatalog
-      : [
-          { id: 'opencode', label: 'opencode', available: true },
-          { id: 'gemini', label: 'gemini', available: true },
-          { id: 'web_manual', label: 'web (manual queue)', available: true },
-          { id: 'demo', label: 'demo', available: true },
-        ];
-  const selectedProviderInfo = providerOptions.find((p) => p.id === provider);
   const navigate = useNavigate();
   const [busy, withBusy] = useBusy();
 
@@ -745,6 +735,16 @@ export default function Inspector({ run }: Props) {
     pbrProvider !== pbrNow ||
     seed !== (run.seed != null ? String(run.seed) : '') ||
     maxCalls !== maxCallsNow;
+  const providerOptions: Array<{ id: string; label: string; available?: boolean; privacy_note?: string }> =
+    providerCatalog.length > 0
+      ? providerCatalog
+      : [
+          { id: 'opencode', label: 'opencode', available: true },
+          { id: 'gemini', label: 'gemini', available: true },
+          { id: 'web_manual', label: 'web (manual queue)', available: true },
+          { id: 'demo', label: 'demo', available: true },
+        ];
+  const selectedProviderInfo = providerOptions.find((p) => p.id === provider);
 
   /* ---- selected node -------------------------------------------- */
   const slot = useMemo(
