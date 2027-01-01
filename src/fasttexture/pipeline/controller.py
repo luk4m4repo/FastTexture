@@ -996,8 +996,10 @@ class RunController:
         src = safe_join(self.dir, rel_mesh_path)
         if not src.is_file():
             raise ValidationError(f"mesh file missing: {rel_mesh_path}")
-        if src.suffix.lower() not in {".obj", ".fbx", ".glb", ".gltf"}:
-            raise ValidationError("mesh must be .obj, .fbx, .glb or .gltf")
+        if src.suffix.lower() not in {".obj", ".fbx", ".glb", ".gltf", ".stl", ".ply",
+                                      ".usd", ".usda", ".usdc", ".usdz"}:
+            raise ValidationError(
+                "mesh must be .obj, .fbx, .glb, .gltf, .stl, .ply or .usd/.usda/.usdc/.usdz")
         prev_name = doc.asset.name
         for sub in ("geometry", "view_packets", "generated_views", "pbr_packets",
                     "bake", "package", "share", "coverage", "preview", "previews"):

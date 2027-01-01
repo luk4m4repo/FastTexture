@@ -47,17 +47,39 @@ def _now() -> str:
 
 def load_mesh_for_run(run_root: Path, mesh_rel: str,
                       progress=None) -> Mesh:
-    """Load (converting via Blender only if explicitly configured)."""
+    """Load a mesh natively (OBJ/GLB/GLTF/FBX/STL/USD) or via optional Blender."""
+    from ..core.errors import ValidationError
+    from .fbx import blender_available
+    from .native_import import load_native_mesh, native_supported
+
     src = safe_join(run_root, mesh_rel)
-    if src.suffix.lower() in {".fbx", ".glb", ".gltf"}:
-        if progress:
-            progress(f"Preparing {src.suffix.upper().lstrip('.')} mesh via Blender conversion…")
-        src = maybe_convert(src, run_root / "inputs", progress=progress)
-    if progress:
-        progress(f"Reading mesh data: {src.name}…")
-    if src.suffix.lower() == ".npz":
+    suffix = src.suffix.lower()
+    if suffix == ".npz":
         return Mesh.load_npz(src)
-    return parse_obj(src)
+    if suffix == ".obj":
+        if progress:
+            progress(f"Reading mesh data: {src.name}…")
+        return parse_obj(src)
+    if native_supported(suffix):
+        try:
+            return load_native_mesh(src, progress=progress)
+        except Exception as exc:
+            if blender_available():
+                if progress:
+                    progress(f"Native import failed ({exc}); falling back to Blender conversion…")
+                converted = maybe_convert(src, run_root / "inputs", progress=progress)
+                return parse_obj(converted)
+            raise ValidationError(
+                f"could not load {src.name} with the native {suffix.lstrip('.').upper()} "
+                f"importer: {exc}") from exc
+    if blender_available():
+        if progress:
+            progress(f"Preparing {suffix.lstrip('.').upper()} mesh via Blender conversion…")
+        converted = maybe_convert(src, run_root / "inputs", progress=progress)
+        return parse_obj(converted)
+    raise ValidationError(
+        f"unsupported mesh format {suffix or '(none)'} for {src.name}; supported natively: "
+        "OBJ, FBX, GLB, GLTF, STL, PLY, USD/USDA/USDC/USDZ (configure Blender for other formats)")
 
 
 def _write_guides(run_root: Path, mesh: Mesh, cam: dict[str, Any], res: int,

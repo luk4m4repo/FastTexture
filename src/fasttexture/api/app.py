@@ -300,8 +300,11 @@ def create_app() -> FastAPI:
                                 detail="action still running on this run; wait before replacing the mesh")
         clean = validate_upload_name(file.filename or "mesh.obj")
         ext = Path(clean).suffix.lower()
-        if ext not in {".obj", ".fbx", ".glb", ".gltf"}:
-            raise HTTPException(status_code=400, detail="mesh must be .obj, .fbx, .glb or .gltf")
+        if ext not in {".obj", ".fbx", ".glb", ".gltf", ".stl", ".ply",
+                       ".usd", ".usda", ".usdc", ".usdz"}:
+            raise HTTPException(
+                status_code=400,
+                detail="mesh must be .obj, .fbx, .glb, .gltf, .stl, .ply or .usd/.usda/.usdc/.usdz")
         dest = store.dir / "inputs" / clean
         dest.parent.mkdir(parents=True, exist_ok=True)
         size = 0

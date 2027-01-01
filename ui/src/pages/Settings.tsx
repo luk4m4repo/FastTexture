@@ -309,7 +309,7 @@ export default function Settings() {
         <div className="settings-form">
           <div className="field">
             <label className="field-label" htmlFor="cfg-blender">
-              Blender executable — enables FBX/GLB/GLTF mesh conversion
+              Blender executable — optional fallback converter (OBJ/FBX/GLB/GLTF/STL/USD import natively)
             </label>
             <input
               id="cfg-blender"
@@ -321,8 +321,8 @@ export default function Settings() {
             />
             <span className="field-hint">
               {appCfg?.blender_available
-                ? 'Blender executable found — FBX/GLB conversion is available.'
-                : 'Not available — FBX/GLB uploads will be rejected until this points to blender.exe.'}
+                ? 'Blender executable found — available as an optional fallback converter.'
+                : 'Optional: FBX/GLB/GLTF/STL/USD/OBJ load natively without Blender; set this only for exotic formats.'}
             </span>
           </div>
 

@@ -166,7 +166,7 @@ function NewRunDialog({ open, onClose, providerFlags }: NewRunProps) {
     e.preventDefault();
     setError(null);
     if (meshFiles.length === 0) {
-      setError('A mesh file (.glb / .obj / .fbx) is required.');
+      setError('A mesh file (.obj / .fbx / .glb / .gltf / .stl / .usd) is required.');
       return;
     }
     setBusy(true);
@@ -226,8 +226,8 @@ function NewRunDialog({ open, onClose, providerFlags }: NewRunProps) {
 
           <FileDrop
             label="Mesh file"
-            hint=".glb, .obj or .fbx — required"
-            accept=".glb,.gltf,.obj,.fbx,.ply"
+            hint=".obj, .fbx, .glb/.gltf, .stl, .usd/.usda/.usdc/.usdz — required (no Blender needed)"
+            accept=".obj,.fbx,.glb,.gltf,.stl,.ply,.usd,.usda,.usdc,.usdz"
             files={meshFiles}
             onFiles={setMeshFiles}
             disabled={busy}

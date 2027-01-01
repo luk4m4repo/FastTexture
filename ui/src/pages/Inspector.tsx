@@ -340,7 +340,7 @@ function MeshReplacePanel({ run }: { run: Run }) {
       <input
         ref={inputRef}
         type="file"
-        accept=".obj,.fbx,.glb,.gltf"
+        accept=".obj,.fbx,.glb,.gltf,.stl,.ply,.usd,.usda,.usdc,.usdz"
         style={{ display: 'none' }}
         onChange={(e) => void onFile(e.target.files?.[0])}
       />
@@ -355,9 +355,10 @@ function MeshReplacePanel({ run }: { run: Run }) {
         </ActionButton>
       </div>
       <p className="insp-help">
-        Accepts .obj, .fbx, .glb or .gltf. Replacing clears geometry, view packets,
-        generated views, PBR maps, bakes, package and share so nothing from the old mesh
-        reaches the new result. FBX/GLB/GLTF still need Blender configured at prepare time.
+        Accepts .obj, .fbx, .glb/.gltf, .stl, .ply and .usd/.usda/.usdc/.usdz — all load
+        natively without Blender (STL without UVs gets an automatic xatlas UV atlas).
+        Replacing clears geometry, view packets, generated views, PBR maps, bakes,
+        package and share so nothing from the old mesh reaches the new result.
       </p>
     </div>
   );
