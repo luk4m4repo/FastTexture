@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, artifactUrl } from '../api';
 import { useStore } from '../store';
 import type { GalleryItem, Run } from '../types';
@@ -49,6 +49,13 @@ function regIou(item: GalleryItem): number | null {
  */
 export default function GalleryTab({ run }: { run: Run }) {
   const pushToast = useStore((s) => s.pushToast);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [stageFs, setStageFs] = useState(false);
+  useEffect(() => {
+    const onChange = () => setStageFs(document.fullscreenElement === stageRef.current);
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
   const [items, setItems] = useState<GalleryItem[]>([]);
   const [categories, setCategories] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -295,12 +302,15 @@ export default function GalleryTab({ run }: { run: Run }) {
             </div>
             <div className="lb-top-actions">
               <span className="lb-counter">{openIndex + 1} / {filtered.length}</span>
-              <button type="button" className="btn btn-ghost btn-sm" title="Toggle browser fullscreen"
+              <button type="button" className="btn btn-ghost btn-sm"
+                      title="Fullscreen the image"
                       onClick={() => {
-                        if (document.fullscreenElement) void document.exitFullscreen();
-                        else void document.documentElement.requestFullscreen?.();
+                        const el = stageRef.current;
+                        if (!el) return;
+                        if (document.fullscreenElement === el) void document.exitFullscreen();
+                        else void el.requestFullscreen?.();
                       }}>
-                ⛶ Fullscreen
+                {stageFs ? 'Exit fullscreen' : 'Fullscreen'}
               </button>
               <button type="button" className="btn btn-ghost btn-sm" title="Copy prompt" disabled={!current.prompt}
                       onClick={async () => {
@@ -323,7 +333,7 @@ export default function GalleryTab({ run }: { run: Run }) {
           <div className="lb-body" onClick={(e) => e.stopPropagation()}>
             <button type="button" className="lb-nav lb-prev" aria-label="Previous image (Left arrow)"
                     onClick={() => step(-1)} disabled={filtered.length < 2}>‹</button>
-            <div className="lb-stage">
+            <div className="lb-stage" ref={stageRef}>
               <img src={artifactUrl(run.id, current.image, run.updated_at)} alt={current.label} />
             </div>
             <button type="button" className="lb-nav lb-next" aria-label="Next image (Right arrow)"

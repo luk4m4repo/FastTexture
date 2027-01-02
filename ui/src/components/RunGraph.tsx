@@ -26,7 +26,7 @@ import '@xyflow/react/dist/style.css';
 
 import {
   PIPELINE,
-  VERTICAL_ROWS,
+  VERTICAL_LAYOUT,
   buildGraph,
   buildVerticalEdges,
   focusNodeId,
@@ -50,28 +50,30 @@ import ModelViewer from './ModelViewer';
 /* vertical layout metrics                                             */
 /* ------------------------------------------------------------------ */
 
-const NODE_W = 204;
-const COL_GAP = 26;
-const ROW_GAP = 36;
-const BASE_H = 58;
-const COMPACT_H = 62;
+const NODE_W = 194;
+const COL_GAP = 24;
+const PAD_X = 26;
+const ROW_GAP = 40;
+const BASE_H = 56;
+const COMPACT_H = 58;
+const COLS = 3;
 
 const PREVIEW_H: Record<string, number> = {
-  intake: 112,
-  art_direction: 78,
-  geometry_prep: 88,
-  coverage_plan: 74,
-  style_draft: 100,
-  sequential_views: 92,
-  registration: 82,
-  albedo_preview: 98,
-  pbr: 82,
-  pbr_acceptance: 82,
-  geometry_maps: 80,
-  surface_bake: 98,
-  coverage_repair: 84,
-  package: 98,
-  share: 82,
+  intake: 88,
+  art_direction: 60,
+  geometry_prep: 68,
+  coverage_plan: 60,
+  style_draft: 80,
+  sequential_views: 74,
+  registration: 64,
+  albedo_preview: 78,
+  pbr: 66,
+  pbr_acceptance: 66,
+  geometry_maps: 62,
+  surface_bake: 78,
+  coverage_repair: 66,
+  package: 78,
+  share: 66,
 };
 
 /** Preview height when the node actually has something to show, else null. */
@@ -132,7 +134,7 @@ function previewHeightFor(id: string, run: Run, node?: RunNode, status?: string)
         ? PREVIEW_H[id]
         : null;
     default:
-      return normalizeArtifacts(node?.artifacts).length > 0 ? 82 : null;
+      return normalizeArtifacts(node?.artifacts).length > 0 ? 70 : null;
   }
 }
 
@@ -156,22 +158,27 @@ function computeLayout(
   width: number;
   height: number;
 } {
-  const maxCols = Math.max(2, ...VERTICAL_ROWS.map((r) => r.length));
-  const width = maxCols * NODE_W + (maxCols - 1) * COL_GAP;
+  const width = PAD_X * 2 + COLS * NODE_W + (COLS - 1) * COL_GAP;
   const pos = new Map<string, LayoutPos>();
+  const known = new Set(VERTICAL_LAYOUT.flatMap((r) => r.map((c) => c.id)));
   let y = 0;
-  const rows = [...VERTICAL_ROWS];
-  if (extraIds.length > 0) rows.push(extraIds);
-  for (const row of rows) {
-    const rowW = row.length * NODE_W + Math.max(0, row.length - 1) * COL_GAP;
-    let x = (width - rowW) / 2;
+  for (const row of VERTICAL_LAYOUT) {
     let rowH = 0;
-    for (const id of row) {
-      const h = heights.get(id) ?? (row.includes(id) && VERTICAL_ROWS.flat().includes(id) ? 120 : 70);
-      pos.set(id, { x, y, h });
-      x += NODE_W + COL_GAP;
+    for (const cell of row) {
+      const h = heights.get(cell.id) ?? 116;
+      const x = PAD_X + cell.col * (NODE_W + COL_GAP);
+      pos.set(cell.id, { x, y, h });
       rowH = Math.max(rowH, h);
     }
+    y += rowH + ROW_GAP;
+  }
+  if (extraIds.length > 0) {
+    let rowH = 0;
+    extraIds.forEach((id, i) => {
+      const h = heights.get(id) ?? 94;
+      pos.set(id, { x: PAD_X + (i % COLS) * (NODE_W + COL_GAP), y, h });
+      rowH = Math.max(rowH, h);
+    });
     y += rowH + ROW_GAP;
   }
   return { pos, width, height: y };
@@ -543,26 +550,30 @@ function FtNode({ data, selected }: NodeProps) {
         style={handleStyle(outType)}
         title={`output: ${def.outputs.map((s) => s.name).join(', ')}`}
       />
-      <Handle
-        type="target"
-        position={Position.Left}
-        id="in-l"
-        className="ftg-handle ftg-handle-side"
-        style={handleStyle(def.inputs[0]?.type ?? 'data')}
-        title="input (same row)"
-      />
-      <Handle
-        type="source"
-        position={Position.Right}
-        id="out-r"
-        className="ftg-handle ftg-handle-side"
-        style={handleStyle(outType)}
-        title="output (same row)"
-      />
-      {def.id === 'coverage_repair' && (
+      {SIDE_IN.has(def.id) && (
+        <Handle
+          type="target"
+          position={Position.Left}
+          id="in-l"
+          className="ftg-handle ftg-handle-side"
+          style={handleStyle(def.inputs[0]?.type ?? 'data')}
+          title="input (same row)"
+        />
+      )}
+      {SIDE_OUT.has(def.id) && (
         <Handle
           type="source"
           position={Position.Right}
+          id="out-r"
+          className="ftg-handle ftg-handle-side"
+          style={handleStyle(outType)}
+          title="output (same row)"
+        />
+      )}
+      {def.id === 'coverage_repair' && (
+        <Handle
+          type="source"
+          position={Position.Left}
           id="out-loop"
           className="ftg-handle ftg-handle-side ftg-handle-loop"
           style={handleStyle(outType)}
@@ -572,7 +583,7 @@ function FtNode({ data, selected }: NodeProps) {
       {def.id === 'sequential_views' && (
         <Handle
           type="target"
-          position={Position.Right}
+          position={Position.Left}
           id="in-loop"
           className="ftg-handle ftg-handle-side ftg-handle-loop"
           style={handleStyle('views')}
@@ -605,6 +616,9 @@ function FtNode({ data, selected }: NodeProps) {
   );
 }
 
+const SIDE_OUT = new Set(['sequential_views', 'albedo_preview', 'pbr_acceptance', 'package']);
+const SIDE_IN = new Set(['registration', 'pbr', 'surface_bake', 'share']);
+
 const nodeTypes = { ft: FtNode };
 
 /* ------------------------------------------------------------------ */
@@ -621,9 +635,16 @@ function LoopBackEdge({
   markerEnd,
   style,
 }: EdgeProps) {
-  const dx = Math.max(72, Math.abs(targetX - sourceX) * 0.2 + 72);
-  const path = `M ${sourceX} ${sourceY} C ${sourceX + dx} ${sourceY}, ${targetX + dx} ${targetY}, ${targetX} ${targetY}`;
-  const midX = (sourceX + 3 * (sourceX + dx) + 3 * (targetX + dx) + targetX) / 8;
+  // Both handles sit on the left side: route out left, straight up the left
+  // margin corridor, then back in — clear of every node.
+  const corridor = 12;
+  const x1 = Math.min(sourceX, corridor);
+  const path = [
+    `M ${sourceX} ${sourceY}`,
+    `H ${x1}`,
+    `V ${targetY}`,
+    `H ${targetX}`,
+  ].join(' ');
   const midY = (sourceY + targetY) / 2;
   return (
     <>
@@ -636,11 +657,11 @@ function LoopBackEdge({
         style={style}
       />
       {label != null && (
-        <g transform={`translate(${midX + 10}, ${midY})`}>
+        <g transform={`translate(${corridor + 44}, ${midY})`}>
           <rect
-            x={-30}
+            x={-34}
             y={-8}
-            width={60}
+            width={68}
             height={16}
             rx={4}
             className="ftg-edge-label-bg"
@@ -857,7 +878,7 @@ function Flow({ run, selectedId, onSelect }: GraphProps) {
     if (initRef.current) return;
     initRef.current = true;
     // Focus the active / next stage; the full workflow is reachable by panning.
-    centerOn(focus, 0.64);
+    centerOn(focus, 0.7);
   }, [centerOn, focus]);
 
   useEffect(() => {
@@ -868,7 +889,7 @@ function Flow({ run, selectedId, onSelect }: GraphProps) {
       const t = window.setTimeout(() => {
         if (!initRef.current) {
           initRef.current = true;
-          centerOn(focus, 0.64);
+          centerOn(focus, 0.7);
         }
       }, 120);
       return () => window.clearTimeout(t);

@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -580,16 +581,79 @@ const WORKSPACE_TABS: Array<{ id: string; label: string }> = [
   { id: 'logs', label: 'Logs' },
 ];
 
+const PARAMS_SIZE_KEY = 'ft.paramsSize.v1';
+
+function readParamsSize(): { w: number; h: number | null } | null {
+  try {
+    const raw = window.localStorage.getItem(PARAMS_SIZE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { w?: unknown; h?: unknown };
+    if (typeof parsed.w === 'number' && parsed.w > 0) {
+      return {
+        w: parsed.w,
+        h: typeof parsed.h === 'number' && parsed.h > 0 ? parsed.h : null,
+      };
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
 function FloatingParameters({ run }: { run: Run }) {
   const selectedNodeId = useStore((s) => s.selectedNodeId);
   const selectNode = useStore((s) => s.selectNode);
   const [collapsed, setCollapsed] = useState(!selectedNodeId);
+  const [size, setSize] = useState<{ w: number; h: number | null } | null>(() =>
+    readParamsSize(),
+  );
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
+  const panelRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     // Expanding on selection makes the panel feel attached to the clicked node;
     // with no selection only the compact "Run parameters" header stays.
     setCollapsed(!selectedNodeId);
   }, [selectedNodeId]);
+
+  function onResizeStart(e: ReactPointerEvent<HTMLDivElement>) {
+    const el = panelRef.current;
+    if (!el) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startW = el.offsetWidth;
+    const startH = el.offsetHeight;
+    const parentH = el.parentElement?.clientHeight ?? window.innerHeight;
+    const maxH = Math.max(160, parentH - 24);
+    const move = (ev: PointerEvent) => {
+      const w = Math.max(252, Math.min(640, startW - (ev.clientX - startX)));
+      const h = Math.max(150, Math.min(maxH, startH + (ev.clientY - startY)));
+      setSize({ w, h });
+    };
+    const up = () => {
+      document.body.classList.remove('is-resizing');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      try {
+        if (sizeRef.current) {
+          window.localStorage.setItem(PARAMS_SIZE_KEY, JSON.stringify(sizeRef.current));
+        }
+      } catch {
+        /* storage unavailable */
+      }
+    };
+    document.body.classList.add('is-resizing');
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  }
+
+  const panelStyle =
+    !collapsed && size
+      ? { width: size.w, height: size.h ?? undefined }
+      : undefined;
 
   const slot = useMemo(
     () => PIPELINE.find((d) => d.id === selectedNodeId) ?? null,
@@ -613,9 +677,11 @@ function FloatingParameters({ run }: { run: Run }) {
     : run.name || run.id || 'Run';
   return (
     <aside
+      ref={panelRef}
       className={`wb-params liquid-glass ${collapsed ? 'is-collapsed' : ''} ${
         selectedNodeId ? 'is-linked' : ''
       }`}
+      style={panelStyle}
       aria-label="Node parameters"
       data-linked-node={selectedNodeId ?? 'run'}
     >
@@ -659,6 +725,15 @@ function FloatingParameters({ run }: { run: Run }) {
           <Inspector key={selectedNodeId ?? 'run'} run={run} embedded />
         </div>
       )}
+      {!collapsed && (
+        <div
+          className="wb-resize-handle params-resize"
+          role="separator"
+          aria-label="Resize parameters panel"
+          title="Drag to resize parameters"
+          onPointerDown={onResizeStart}
+        />
+      )}
     </aside>
   );
 }
@@ -672,7 +747,15 @@ const WORKSPACE_TITLES: Record<string, string> = {
   logs: 'LOGS',
 };
 
-function WorkspacePanel({ run }: { run: Run }) {
+function WorkspacePanel({
+  run,
+  width,
+  onResizeStart,
+}: {
+  run: Run;
+  width: number;
+  onResizeStart: (e: ReactPointerEvent<HTMLDivElement>) => void;
+}) {
   const previewTab = useStore((s) => s.previewTab);
   const setPreviewTab = useStore((s) => s.setPreviewTab);
   const selectedNodeId = useStore((s) => s.selectedNodeId);
@@ -696,8 +779,19 @@ function WorkspacePanel({ run }: { run: Run }) {
   };
 
   return (
-    <aside className="wb-workspace liquid-glass" aria-label="Workspace panel">
-      <HudCorners />
+    <aside
+      className="wb-workspace liquid-glass"
+      style={{ width }}
+      aria-label="Workspace panel"
+    >
+      <div
+        className="wb-resize-handle ws-resize"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize workspace panel"
+        title="Drag to resize workspace"
+        onPointerDown={onResizeStart}
+      />
       <div className="wb-workspace-head">
         <div className="wb-workspace-title" title={`${WORKSPACE_TITLES[active]} // ${run.name || run.id}`}>
           <span className="wb-workspace-kicker">{WORKSPACE_TITLES[active]}</span>
@@ -820,6 +914,52 @@ export default function Workbench() {
   const [resetKey, setResetKey] = useState(0);
   const [remapOpen, setRemapOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [wsWidth, setWsWidth] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('ft.wsWidth.v1'));
+      if (Number.isFinite(saved) && saved >= 400) return saved;
+    } catch {
+      /* ignore */
+    }
+    return Math.round(Math.min(940, Math.max(560, window.innerWidth * 0.485)));
+  });
+  const wsWidthRef = useRef(wsWidth);
+  wsWidthRef.current = wsWidth;
+
+  function clampWs(w: number): number {
+    const min = 400;
+    const max = Math.max(min, window.innerWidth - 340);
+    return Math.round(Math.min(max, Math.max(min, w)));
+  }
+
+  useEffect(() => {
+    const onWinResize = () => setWsWidth((w) => clampWs(w));
+    window.addEventListener('resize', onWinResize);
+    try {
+      window.localStorage.setItem('ft.wsWidth.v1', String(wsWidth));
+    } catch {
+      /* ignore */
+    }
+    return () => window.removeEventListener('resize', onWinResize);
+  }, [wsWidth]);
+
+  function startWorkspaceResize(e: ReactPointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = wsWidthRef.current;
+    const move = (ev: PointerEvent) => {
+      setWsWidth(clampWs(startW + (startX - ev.clientX)));
+    };
+    const up = () => {
+      document.body.classList.remove('is-resizing');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    document.body.classList.add('is-resizing');
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  }
 
   const busyLabel = allBusy
     ? 'Run All'
@@ -1082,7 +1222,7 @@ export default function Workbench() {
           envIntensity={env}
           envRotation={rot}
           resetKey={resetKey}
-          offsetRight={0.30}
+          rightInset={wsWidth + 20}
           label="3D model preview"
           emptyTitle="3D preview appears here"
           emptyHint="The clay mesh appears after Geometry Prep; the textured GLB replaces it after PBR / bake."
@@ -1191,7 +1331,7 @@ export default function Workbench() {
       )}
 
       {/* ---- right-side liquid glass workspace panel ---------------- */}
-      <WorkspacePanel run={run} />
+      <WorkspacePanel run={run} width={wsWidth} onResizeStart={startWorkspaceResize} />
     </div>
   );
 }

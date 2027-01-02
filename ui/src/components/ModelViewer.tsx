@@ -103,8 +103,8 @@ interface Props {
   envRotation?: number;
   /** increment to reset the camera to its framed position */
   resetKey?: number;
-  /** shift the model left of centre (0..0.6 of model size) to clear overlays */
-  offsetRight?: number;
+  /** pixels covered on the right by a panel: centres the model in the left space */
+  rightInset?: number;
   className?: string;
   emptyTitle?: string;
   emptyHint?: string;
@@ -138,7 +138,7 @@ export default function ModelViewer({
   envIntensity = 1,
   envRotation = 0,
   resetKey = 0,
-  offsetRight = 0,
+  rightInset = 0,
   className = '',
   emptyTitle = 'No 3D preview yet',
   emptyHint = 'A GLB appears here once the pipeline produces one.',
@@ -159,6 +159,8 @@ export default function ModelViewer({
   const [status, setStatus] = useState<'empty' | 'loading' | 'ready' | 'error'>(
     url ? 'loading' : 'empty',
   );
+  const rightInsetRef = useRef(rightInset);
+  rightInsetRef.current = rightInset;
 
   /* ---- scene bootstrap ------------------------------------------ */
   useEffect(() => {
@@ -217,6 +219,14 @@ export default function ModelViewer({
       const w = container.clientWidth || 1;
       const h = container.clientHeight || 1;
       camera.aspect = w / h;
+      const inset = Math.max(0, rightInsetRef.current);
+      if (inset > 1) {
+        // Shift the optical centre right so the model is centred in the
+        // visible space left of the overlapping workspace panel.
+        camera.setViewOffset(w, h, Math.min(inset / 2, w * 0.48), 0, w, h);
+      } else {
+        camera.clearViewOffset();
+      }
       camera.updateProjectionMatrix();
       renderer.setSize(w, h, false);
     };
@@ -322,19 +332,9 @@ export default function ModelViewer({
 
         const dist = (maxDim / (2 * Math.tan((cameraFov(st.camera) * Math.PI) / 360))) * 1.46;
         const dir = new THREE.Vector3(1, 0.55, 1).normalize();
-        const target = center.clone();
-        if (offsetRight) {
-          // shift the look target to screen-right so the model sits in the
-          // open viewport area left of the workspace panel
-          const forward = dir.clone().negate();
-          const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0));
-          if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
-          right.normalize();
-          target.addScaledVector(right, maxDim * offsetRight);
-        }
         st.framing = {
-          position: target.clone().addScaledVector(dir, dist),
-          target,
+          position: center.clone().addScaledVector(dir, dist),
+          target: center.clone(),
         };
         st.camera.position.copy(st.framing.position);
         st.camera.near = Math.max(dist / 500, 0.01);
@@ -458,6 +458,24 @@ export default function ModelViewer({
       scene.environmentRotation.set(0, (envRotation * Math.PI) / 180, 0);
     }
   }, [envRotation]);
+
+  /* ---- keep the model centred in the space left of the right panel --- */
+  useEffect(() => {
+    const st = stateRef.current;
+    const container = containerRef.current;
+    if (!st || !container) return;
+    const w = container.clientWidth || 1;
+    const h = container.clientHeight || 1;
+    st.camera.aspect = w / h;
+    const inset = Math.max(0, rightInset);
+    if (inset > 1) {
+      st.camera.setViewOffset(w, h, Math.min(inset / 2, w * 0.48), 0, w, h);
+    } else {
+      st.camera.clearViewOffset();
+    }
+    st.camera.updateProjectionMatrix();
+    st.renderer.setSize(w, h, false);
+  }, [rightInset, status]);
 
   /* ---- camera reset --------------------------------------------- */
   useEffect(() => {
