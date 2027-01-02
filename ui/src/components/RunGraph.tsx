@@ -50,31 +50,95 @@ import ModelViewer from './ModelViewer';
 /* vertical layout metrics                                             */
 /* ------------------------------------------------------------------ */
 
-const NODE_W = 248;
-const COL_GAP = 24;
-const ROW_GAP = 50;
-const BASE_H = 78;
+const NODE_W = 204;
+const COL_GAP = 26;
+const ROW_GAP = 36;
+const BASE_H = 58;
+const COMPACT_H = 62;
 
 const PREVIEW_H: Record<string, number> = {
-  intake: 136,
-  art_direction: 96,
-  geometry_prep: 116,
-  coverage_plan: 98,
-  style_draft: 122,
-  sequential_views: 116,
-  registration: 106,
-  albedo_preview: 122,
-  pbr: 106,
-  pbr_acceptance: 106,
-  geometry_maps: 104,
-  surface_bake: 122,
-  coverage_repair: 108,
-  package: 122,
-  share: 104,
+  intake: 112,
+  art_direction: 78,
+  geometry_prep: 88,
+  coverage_plan: 74,
+  style_draft: 100,
+  sequential_views: 92,
+  registration: 82,
+  albedo_preview: 98,
+  pbr: 82,
+  pbr_acceptance: 82,
+  geometry_maps: 80,
+  surface_bake: 98,
+  coverage_repair: 84,
+  package: 98,
+  share: 82,
 };
 
-function nodeHeight(id: string): number {
-  return BASE_H + (PREVIEW_H[id] ?? 96);
+/** Preview height when the node actually has something to show, else null. */
+function previewHeightFor(id: string, run: Run, node?: RunNode, status?: string): number | null {
+  // Unexecuted nodes stay compact (no empty placeholder boxes / 404 probes);
+  // the Art Direction brief is real input data and always previews.
+  const st = status ?? canonicalStatus(node?.status ?? 'pending');
+  if (id !== 'art_direction' && st === 'pending') return null;
+  const views = run.views ?? [];
+  const prepared = views.some((v) => Boolean(v.clay_path));
+  switch (id) {
+    case 'intake':
+      return prepared ? PREVIEW_H.intake : null;
+    case 'art_direction':
+      return asString(run.art_direction).trim() ? PREVIEW_H.art_direction : null;
+    case 'geometry_prep':
+      return prepared ? PREVIEW_H.geometry_prep : null;
+    case 'coverage_plan':
+      return prepared ? PREVIEW_H.coverage_plan : null;
+    case 'style_draft':
+      return asString((run as Record<string, unknown>).style_sheet) ? PREVIEW_H.style_draft : null;
+    case 'sequential_views':
+      return views.some((v) => Boolean(v.generated_path))
+        ? PREVIEW_H.sequential_views
+        : null;
+    case 'registration': {
+      const hasOverlay = views.some((v) => Boolean(asRecord(v.registration)?.overlay));
+      return hasOverlay ? PREVIEW_H.registration : null;
+    }
+    case 'albedo_preview':
+      return asRecord((run as Record<string, unknown>).albedo_preview)
+        ? PREVIEW_H.albedo_preview
+        : null;
+    case 'pbr':
+    case 'pbr_acceptance':
+    case 'geometry_maps': {
+      const imgs = normalizeArtifacts(node?.artifacts).map((a) => a.path).filter(isImagePath);
+      if (imgs.length > 0) return PREVIEW_H[id];
+      if (id === 'geometry_maps' && prepared) return PREVIEW_H.geometry_maps;
+      return null;
+    }
+    case 'surface_bake': {
+      const atlas = asRecord(run.atlas);
+      return asString(atlas?.BaseColor) || asString(atlas?.basecolor)
+        ? PREVIEW_H.surface_bake
+        : null;
+    }
+    case 'coverage_repair': {
+      const cov = asRecord(run.coverage);
+      return asString(cov?.image) || asString(cov?.heat) || asString(cov?.path)
+        ? PREVIEW_H.coverage_repair
+        : null;
+    }
+    case 'package':
+    case 'share':
+      return ['done'].includes(String(run.status ?? '').toLowerCase()) ||
+        normalizeArtifacts(node?.artifacts).length > 0
+        ? PREVIEW_H[id]
+        : null;
+    default:
+      return normalizeArtifacts(node?.artifacts).length > 0 ? 82 : null;
+  }
+}
+
+function nodeHeightFor(id: string, run: Run, node?: RunNode, status?: string): number {
+  const ph = previewHeightFor(id, run, node, status);
+  return ph == null ? COMPACT_H : BASE_H + ph;
 }
 
 interface LayoutPos {
@@ -83,12 +147,15 @@ interface LayoutPos {
   h: number;
 }
 
-function computeLayout(extraIds: string[]): {
+function computeLayout(
+  run: Run,
+  heights: Map<string, number>,
+  extraIds: string[],
+): {
   pos: Map<string, LayoutPos>;
   width: number;
   height: number;
 } {
-  const defs = new Map(PIPELINE.map((d) => [d.id, d]));
   const maxCols = Math.max(2, ...VERTICAL_ROWS.map((r) => r.length));
   const width = maxCols * NODE_W + (maxCols - 1) * COL_GAP;
   const pos = new Map<string, LayoutPos>();
@@ -100,7 +167,7 @@ function computeLayout(extraIds: string[]): {
     let x = (width - rowW) / 2;
     let rowH = 0;
     for (const id of row) {
-      const h = defs.has(id) ? nodeHeight(id) : 150;
+      const h = heights.get(id) ?? (row.includes(id) && VERTICAL_ROWS.flat().includes(id) ? 120 : 70);
       pos.set(id, { x, y, h });
       x += NODE_W + COL_GAP;
       rowH = Math.max(rowH, h);
@@ -206,7 +273,8 @@ function NodePreview({
   status: string;
 }) {
   const views = run.views ?? [];
-  const h = PREVIEW_H[id] ?? 96;
+  const h = previewHeightFor(id, run, node, status);
+  if (h == null) return null;
   let body: ReactNode = null;
 
   switch (id) {
@@ -229,11 +297,7 @@ function NodePreview({
             className="ftg-mini-viewer"
           />
         </div>
-      ) : (
-        <div className="ftg-thumb-empty">
-          <span>3D mesh preview after geometry prep</span>
-        </div>
-      );
+      ) : null;
       break;
     }
     case 'art_direction': {
@@ -479,12 +543,28 @@ function FtNode({ data, selected }: NodeProps) {
         style={handleStyle(outType)}
         title={`output: ${def.outputs.map((s) => s.name).join(', ')}`}
       />
+      <Handle
+        type="target"
+        position={Position.Left}
+        id="in-l"
+        className="ftg-handle ftg-handle-side"
+        style={handleStyle(def.inputs[0]?.type ?? 'data')}
+        title="input (same row)"
+      />
+      <Handle
+        type="source"
+        position={Position.Right}
+        id="out-r"
+        className="ftg-handle ftg-handle-side"
+        style={handleStyle(outType)}
+        title="output (same row)"
+      />
       {def.id === 'coverage_repair' && (
         <Handle
           type="source"
           position={Position.Right}
-          id="out-r"
-          className="ftg-handle ftg-handle-side"
+          id="out-loop"
+          className="ftg-handle ftg-handle-side ftg-handle-loop"
           style={handleStyle(outType)}
           title="repair views loop"
         />
@@ -493,8 +573,8 @@ function FtNode({ data, selected }: NodeProps) {
         <Handle
           type="target"
           position={Position.Right}
-          id="in-r"
-          className="ftg-handle ftg-handle-side"
+          id="in-loop"
+          className="ftg-handle ftg-handle-side ftg-handle-loop"
           style={handleStyle('views')}
           title="repair views loop"
         />
@@ -596,12 +676,26 @@ function Flow({ run, selectedId, onSelect }: GraphProps) {
     () => built.extras.map((e) => e.runNode.id),
     [built.extras],
   );
-  const layout = useMemo(() => computeLayout(extraIds), [extraIds]);
+  const heights = useMemo(() => {
+    const m = new Map<string, number>();
+    if (!run) return m;
+    for (const slot of built.slots) {
+      m.set(slot.def.id, nodeHeightFor(slot.def.id, run, slot.runNode, slot.status));
+    }
+    for (const extra of built.extras) {
+      m.set(extra.runNode.id, COMPACT_H + 36);
+    }
+    return m;
+  }, [built, run]);
+  const layout = useMemo(() => {
+    if (!run) return { pos: new Map<string, LayoutPos>(), width: 0, height: 0 };
+    return computeLayout(run, heights, extraIds);
+  }, [extraIds, heights, run]);
 
   const nodes: Node[] = useMemo(() => {
     if (!run) return [];
     const list: Node[] = built.slots.map((slot) => {
-      const pos = layout.pos.get(slot.def.id) ?? { x: 0, y: 0, h: nodeHeight(slot.def.id) };
+      const pos = layout.pos.get(slot.def.id) ?? { x: 0, y: 0, h: nodeHeightFor(slot.def.id, run, slot.runNode, slot.status) };
       const rn = slot.runNode;
       const data: FtData = {
         def: slot.def,
@@ -627,7 +721,7 @@ function Flow({ run, selectedId, onSelect }: GraphProps) {
     });
     built.extras.forEach((extra, i) => {
       const eid = extra.runNode.id;
-      const pos = layout.pos.get(eid) ?? { x: i * (NODE_W + COL_GAP), y: 0, h: 150 };
+      const pos = layout.pos.get(eid) ?? { x: i * (NODE_W + COL_GAP), y: 0, h: 98 };
       const data: FtData = {
         def: {
           id: eid,
@@ -682,9 +776,10 @@ function Flow({ run, selectedId, onSelect }: GraphProps) {
       let animated = false;
       let dash: string | undefined;
       if (pending) {
-        stroke = '#5e584f';
-        opacity = 0.28;
-        strokeWidth = 1.3;
+        stroke = '#a79d87';
+        opacity = 0.34;
+        strokeWidth = 1.4;
+        dash = '1.5 6';
       } else if (targetStatus === 'running') {
         stroke = '#FFD43B';
         opacity = 0.95;
@@ -701,7 +796,7 @@ function Flow({ run, selectedId, onSelect }: GraphProps) {
         stroke = '#F5C518';
         opacity = 0.82;
       } else if (!pending) {
-        stroke = baseColor === socketColor('data') ? '#c9b36a' : '#d8c27a';
+        stroke = '#e7b64b';
         opacity = 0.55;
       }
       if (spec.type === 'loopBack') {
@@ -721,12 +816,13 @@ function Flow({ run, selectedId, onSelect }: GraphProps) {
           strokeWidth,
           opacity,
           strokeDasharray: dash,
+          filter: pending ? undefined : 'drop-shadow(0 0 4px rgba(245, 197, 24, 0.36))',
         },
         markerEnd: {
           type: MarkerType.ArrowClosed,
           color: stroke,
-          width: 13,
-          height: 13,
+          width: 12,
+          height: 12,
         },
       };
       if (spec.label) edge.label = spec.label;
@@ -737,7 +833,7 @@ function Flow({ run, selectedId, onSelect }: GraphProps) {
   const focus = useMemo(() => {
     const f = focusNodeId(built);
     const allDone = built.slots.length > 0 && built.slots.every((s) => s.status === 'done');
-    if (allDone) return 'share';
+    if (allDone) return 'package';
     return f ?? 'intake';
   }, [built]);
 
@@ -761,7 +857,7 @@ function Flow({ run, selectedId, onSelect }: GraphProps) {
     if (initRef.current) return;
     initRef.current = true;
     // Focus the active / next stage; the full workflow is reachable by panning.
-    centerOn(focus, 0.78);
+    centerOn(focus, 0.64);
   }, [centerOn, focus]);
 
   useEffect(() => {
@@ -772,7 +868,7 @@ function Flow({ run, selectedId, onSelect }: GraphProps) {
       const t = window.setTimeout(() => {
         if (!initRef.current) {
           initRef.current = true;
-          centerOn(focus, 0.78);
+          centerOn(focus, 0.64);
         }
       }, 120);
       return () => window.clearTimeout(t);
@@ -802,7 +898,7 @@ function Flow({ run, selectedId, onSelect }: GraphProps) {
       aria-label="Run pipeline graph"
       className="ftg-flow"
     >
-      <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#3a352d" />
+      <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#8f8672" />
       <Controls showInteractive={false} position="bottom-left" />
     </ReactFlow>
   );

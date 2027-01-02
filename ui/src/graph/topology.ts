@@ -229,16 +229,12 @@ export const PIPELINE: NodeDef[] = [
 export const VERTICAL_ROWS: string[][] = [
   ['intake'],
   ['art_direction', 'geometry_prep'],
-  ['style_draft', 'coverage_plan'],
-  ['sequential_views'],
-  ['registration'],
-  ['albedo_preview'],
+  ['style_draft', 'coverage_plan', 'sequential_views'],
+  ['registration', 'albedo_preview'],
   ['pbr', 'geometry_maps'],
   ['pbr_acceptance'],
-  ['surface_bake'],
-  ['coverage_repair'],
-  ['package'],
-  ['share'],
+  ['surface_bake', 'coverage_repair'],
+  ['package', 'share'],
 ];
 
 export interface EdgeSpec {
@@ -257,7 +253,9 @@ export interface EdgeSpec {
  * right-side loop-back edge for coverage repair → sequential views.
  */
 export function buildVerticalEdges(): EdgeSpec[] {
-  const links: Array<[string, string, Partial<EdgeSpec>?]> = [
+  const rowOf = new Map<string, number>();
+  VERTICAL_ROWS.forEach((row, ri) => row.forEach((id) => rowOf.set(id, ri)));
+  const links: Array<[string, string]> = [
     ['intake', 'art_direction'],
     ['intake', 'geometry_prep'],
     ['art_direction', 'style_draft'],
@@ -276,73 +274,27 @@ export function buildVerticalEdges(): EdgeSpec[] {
     ['coverage_repair', 'package'],
     ['package', 'share'],
   ];
-  const edges: EdgeSpec[] = links.map(([source, target]) => ({
-    id: `${source}->${target}`,
-    source,
-    target,
-    sourceHandle: 'out',
-    targetHandle: 'in',
-    type: 'smoothstep',
-  }));
+  const edges: EdgeSpec[] = links.map(([source, target]) => {
+    const sameRow = rowOf.get(source) === rowOf.get(target);
+    return {
+      id: `${source}->${target}`,
+      source,
+      target,
+      sourceHandle: sameRow ? 'out-r' : 'out',
+      targetHandle: sameRow ? 'in-l' : 'in',
+      type: 'smoothstep',
+    };
+  });
   edges.push({
     id: 'coverage_repair->sequential_views(loop)',
     source: 'coverage_repair',
     target: 'sequential_views',
-    sourceHandle: 'out-r',
-    targetHandle: 'in-r',
+    sourceHandle: 'out-loop',
+    targetHandle: 'in-loop',
     type: 'loopBack',
     label: 'repair views',
     loop: true,
   });
-  return edges;
-}
-
-/**
- * Build the fixed edge list: the main chain plus two structural extras
- * (registration -> pbr drops vertically between rows; coverage_repair
- * re-enters pbr through a dashed loop under the second row).
- * Handle ids are stable; their positions come from each node's flow dir.
- */
-export function buildEdges(): EdgeSpec[] {
-  const edges: EdgeSpec[] = [];
-  for (let i = 0; i < PIPELINE.length - 1; i++) {
-    const src = PIPELINE[i];
-    const tgt = PIPELINE[i + 1];
-
-    // albedo_preview -> pbr travels vertically between the two rows.
-    if (src.id === 'albedo_preview' && tgt.id === 'pbr') {
-      edges.push({
-        id: `${src.id}->${tgt.id}`,
-        source: src.id,
-        target: tgt.id,
-        sourceHandle: 'out-down',
-        targetHandle: 'in-up',
-        type: 'smoothstep',
-      });
-      continue;
-    }
-
-    edges.push({
-      id: `${src.id}->${tgt.id}`,
-      source: src.id,
-      target: tgt.id,
-      sourceHandle: 'out',
-      targetHandle: 'in',
-      type: 'smoothstep',
-    });
-  }
-
-  // Repair loop: coverage_repair's right-side source back into pbr.
-  edges.push({
-    id: 'coverage_repair->pbr(loop)',
-    source: 'coverage_repair',
-    target: 'pbr',
-    sourceHandle: 'out-r',
-    targetHandle: 'in',
-    type: 'loop',
-    label: 're-run',
-  });
-
   return edges;
 }
 

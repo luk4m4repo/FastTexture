@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -14,16 +15,10 @@ import ModelViewer, { type ViewerMode, type ViewerRemap } from '../components/Mo
 import RunGraph from '../components/RunGraph';
 import StatusBadge from '../components/StatusBadge';
 import { api, artifactUrl } from '../api';
-import { PIPELINE, buildGraph, nodeInfo } from '../graph/topology';
+import { PIPELINE, buildGraph } from '../graph/topology';
 import { useStore, shouldAutoRefresh } from '../store';
 import type { Run } from '../types';
-import {
-  canonicalStatus,
-  clip,
-  fmtCost,
-  nextStepLabel,
-  totalCost,
-} from '../util';
+import { canonicalStatus, clip, fmtCost, totalCost } from '../util';
 import Inspector from './Inspector';
 import {
   AtlasTab,
@@ -177,46 +172,103 @@ function runSig(r: Run): string {
 /* top-left navigation: Home, Settings + run tabs                      */
 /* ------------------------------------------------------------------ */
 
-function TopNav({
-  run,
-  runs,
-}: {
-  run: Run | null;
-  runs: Run[];
-}) {
+const OPEN_RUNS_KEY = 'ft.openRuns.v1';
+
+function readOpenRuns(): string[] | null {
+  try {
+    const raw = window.localStorage.getItem(OPEN_RUNS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveOpenRuns(ids: string[]): void {
+  try {
+    window.localStorage.setItem(OPEN_RUNS_KEY, JSON.stringify(ids));
+  } catch {
+    /* storage unavailable - tabs simply stay in memory */
+  }
+}
+
+function TopNav({ run, runs }: { run: Run | null; runs: Run[] }) {
   const navigate = useNavigate();
+  const [openIds, setOpenIds] = useState<string[]>(() => readOpenRuns() ?? []);
+  const seededRef = useRef(readOpenRuns() !== null);
+
+  // Seed the tab strip with the existing runs the first time, and always add
+  // the run that is currently open (ComfyUI/Photoshop-style open tabs).
+  useEffect(() => {
+    if (!seededRef.current && runs.length > 0) {
+      seededRef.current = true;
+      const ids = runs.slice(0, 6).map((r) => r.id);
+      setOpenIds(ids);
+      saveOpenRuns(ids);
+      return;
+    }
+    if (run?.id) {
+      setOpenIds((prev) => {
+        if (prev.includes(run.id)) return prev;
+        const next = [...prev, run.id];
+        saveOpenRuns(next);
+        return next;
+      });
+    }
+  }, [run?.id, runs]);
+
   const tabs = useMemo(() => {
-    const list = [...runs];
-    if (run && !list.some((r) => r.id === run.id)) list.unshift(run);
-    return list;
-  }, [runs, run]);
+    const byId = new Map<string, Run>();
+    for (const r of runs) byId.set(r.id, r);
+    if (run) byId.set(run.id, run);
+    const out: Run[] = [];
+    for (const id of openIds) {
+      const r = byId.get(id);
+      if (r) out.push(r);
+    }
+    if (run && !out.some((r) => r.id === run.id)) out.push(run);
+    return out;
+  }, [openIds, runs, run]);
+
+  function closeTab(id: string, e: ReactMouseEvent) {
+    e.stopPropagation();
+    const next = openIds.filter((x) => x !== id);
+    setOpenIds(next);
+    saveOpenRuns(next);
+    if (id === run?.id) {
+      const fallback = tabs.find((t) => t.id !== id);
+      navigate(fallback ? `/run/${fallback.id}` : '/');
+    }
+  }
 
   return (
-    <div className="wb-top-left liquid-glass" role="navigation" aria-label="Workspace navigation">
-      <HudCorners />
-      <div className="wb-nav-buttons">
-        <button
-          type="button"
-          className="wb-icon-btn"
-          title="Home - all runs"
-          aria-label="Home"
-          onClick={() => navigate('/')}
-        >
-          <Icon name="home" />
-        </button>
-        <button
-          type="button"
-          className="wb-icon-btn"
-          title="Settings"
-          aria-label="Settings"
-          onClick={() => navigate('/settings')}
-        >
-          <Icon name="settings" />
-        </button>
-      </div>
-      <span className="wb-nav-divider" aria-hidden="true" />
+    <div className="wb-top-left" role="navigation" aria-label="Workspace navigation">
+      <button
+        type="button"
+        className="wb-brand"
+        title="Home - all runs"
+        aria-label="FastTexture home"
+        onClick={() => navigate('/')}
+      >
+        <span className="wb-brand-star" aria-hidden="true">◆</span>
+        <span className="wb-brand-text">
+          <strong>Fast<span>Texture</span></strong>
+          <small>WORKBENCH</small>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        className="wb-nav-pill glass-pill"
+        title="Settings"
+        onClick={() => navigate('/settings')}
+      >
+        <Icon name="settings" size={14} />
+        <span>Settings</span>
+      </button>
+
       <div className="wb-run-tabs" role="tablist" aria-label="Open runs">
-        {tabs.length === 0 && <span className="wb-run-tab-empty">No runs yet</span>}
         {tabs.map((r) => {
           const active = run?.id === r.id;
           const status = canonicalStatus(r.status);
@@ -226,7 +278,7 @@ function TopNav({
               type="button"
               role="tab"
               aria-selected={active}
-              className={`wb-run-tab ${active ? 'is-active' : ''}`}
+              className={`wb-run-tab glass-pill ${active ? 'is-active' : ''}`}
               title={`${r.name || r.id} - ${status}`}
               onClick={() => {
                 if (!active) navigate(`/run/${r.id}`);
@@ -234,6 +286,17 @@ function TopNav({
             >
               <span className={`wb-run-tab-dot st-${status}`} aria-hidden="true" />
               <span className="wb-run-tab-name">{r.name || r.id}</span>
+              {active && <span className="wb-run-tab-tag">[Active]</span>}
+              <span
+                className="wb-run-tab-x"
+                role="button"
+                tabIndex={-1}
+                aria-label={`Close ${r.name || r.id}`}
+                title="Close tab"
+                onClick={(e) => closeTab(r.id, e)}
+              >
+                <Icon name="close" size={10} />
+              </span>
             </button>
           );
         })}
@@ -406,10 +469,10 @@ function ViewportToolbar({
   onToggleRemap: () => void;
   onOpenCompare: () => void;
 }) {
+  const [menuOpen, setMenuOpen] = useState(false);
   return (
-    <div className="wb-viewport-toolbar liquid-glass" role="toolbar" aria-label="Viewport controls">
-      <HudCorners />
-      <div className="wb-seg" role="group" aria-label="Material mode">
+    <div className="wb-viewport-toolbar" role="toolbar" aria-label="Viewport controls">
+      <div className="wb-seg glass-pill" role="group" aria-label="Material mode">
         {(['textured', 'clay', 'wireframe'] as ViewerMode[]).map((m) => (
           <button
             key={m}
@@ -418,58 +481,88 @@ function ViewportToolbar({
             aria-pressed={mode === m}
             onClick={() => onMode(m)}
           >
-            {m}
+            {m[0].toUpperCase() + m.slice(1)}
           </button>
         ))}
       </div>
-      <span className="wb-toolbar-divider" aria-hidden="true" />
-      <label className="wb-mini-slider" title="Environment intensity">
-        <span>env</span>
-        <input
-          type="range"
-          min={0}
-          max={2}
-          step={0.05}
-          value={env}
-          aria-label="Environment intensity"
-          onChange={(e) => onEnv(Number(e.target.value))}
-        />
-      </label>
-      <label className="wb-mini-slider" title="Environment rotation">
-        <span>rot</span>
-        <input
-          type="range"
-          min={0}
-          max={360}
-          step={1}
-          value={rot}
-          aria-label="Environment rotation"
-          onChange={(e) => onRot(Number(e.target.value))}
-        />
-      </label>
-      <button type="button" className="wb-tool-btn" title="Reset camera" onClick={onReset}>
-        <Icon name="reset" size={14} />
-        <span>Reset</span>
-      </button>
-      <button
-        type="button"
-        className={`wb-tool-btn ${remapOpen ? 'is-active' : ''}`}
-        title="Live PBR map remap"
-        aria-expanded={remapOpen}
-        onClick={onToggleRemap}
-      >
-        <Icon name="sliders" size={14} />
-        <span>Remap</span>
-      </button>
-      <button
-        type="button"
-        className="wb-tool-btn"
-        title="Compare bake iterations"
-        onClick={onOpenCompare}
-      >
-        <Icon name="layers" size={14} />
-        <span>Iterations</span>
-      </button>
+      <div className="wb-viewport-menu-wrap">
+        <button
+          type="button"
+          className={`wb-menu-btn glass-pill ${menuOpen ? 'is-active' : ''}`}
+          title="Viewport controls"
+          aria-label="Viewport controls"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((o) => !o)}
+        >
+          <Icon name="sliders" size={15} />
+        </button>
+        {menuOpen && (
+          <div className="wb-viewport-menu liquid-glass" role="dialog" aria-label="Viewport settings">
+            <HudCorners />
+            <label className="wb-slider-row">
+              <span>env</span>
+              <input
+                type="range"
+                min={0}
+                max={2}
+                step={0.05}
+                value={env}
+                aria-label="Environment intensity"
+                onChange={(e) => onEnv(Number(e.target.value))}
+              />
+              <output>{env.toFixed(2)}</output>
+            </label>
+            <label className="wb-slider-row">
+              <span>rot</span>
+              <input
+                type="range"
+                min={0}
+                max={360}
+                step={1}
+                value={rot}
+                aria-label="Environment rotation"
+                onChange={(e) => onRot(Number(e.target.value))}
+              />
+              <output>{rot}°</output>
+            </label>
+            <div className="wb-menu-actions">
+              <button
+                type="button"
+                className="wb-tool-btn"
+                onClick={() => {
+                  onReset();
+                  setMenuOpen(false);
+                }}
+              >
+                <Icon name="reset" size={14} />
+                <span>Reset camera</span>
+              </button>
+              <button
+                type="button"
+                className={`wb-tool-btn ${remapOpen ? 'is-active' : ''}`}
+                onClick={() => {
+                  onToggleRemap();
+                  setMenuOpen(false);
+                }}
+              >
+                <Icon name="sliders" size={14} />
+                <span>Map remap</span>
+              </button>
+              <button
+                type="button"
+                className="wb-tool-btn"
+                onClick={() => {
+                  onOpenCompare();
+                  setMenuOpen(false);
+                }}
+              >
+                <Icon name="layers" size={14} />
+                <span>Iterations</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -517,9 +610,7 @@ function FloatingParameters({ run }: { run: Run }) {
     : canonicalStatus(run.status);
   const title = selectedNodeId
     ? graphSlot?.label || slot?.label || selectedNodeId
-    : 'Run parameters';
-  const hint = slot ? nodeInfo(slot).detail : run.next_action ?? '';
-
+    : run.name || run.id || 'Run';
   return (
     <aside
       className={`wb-params liquid-glass ${collapsed ? 'is-collapsed' : ''} ${
@@ -530,19 +621,27 @@ function FloatingParameters({ run }: { run: Run }) {
     >
       <HudCorners />
       <header className="wb-params-head">
-        <span className="wb-params-link" aria-hidden="true">
-          <Icon name="target" size={13} />
-        </span>
         <div className="wb-params-title">
           <span className="wb-params-kicker">
-            {selectedNodeId ? 'Node parameters' : 'Run parameters'}
+            {selectedNodeId ? 'NODE PARAMETERS //' : 'RUN PARAMETERS //'}
           </span>
-          <strong>
-            {slot?.glyph ? `${slot.glyph} ` : ''}
-            {title}
-          </strong>
+          <strong>{slot?.glyph ? `${slot.glyph} ` : ''}{title}</strong>
+          <span
+            className={`wb-params-status st-${status}`}
+            title={`status: ${status}`}
+            aria-label={`status: ${status}`}
+          />
         </div>
-        <StatusBadge status={status} />
+        <button
+          type="button"
+          className={`wb-icon-btn sm wb-params-collapse ${collapsed ? 'is-collapsed' : ''}`}
+          title={collapsed ? 'Expand parameters' : 'Collapse parameters'}
+          aria-label={collapsed ? 'Expand parameters' : 'Collapse parameters'}
+          aria-expanded={!collapsed}
+          onClick={() => setCollapsed((c) => !c)}
+        >
+          <Icon name="chevron" size={14} />
+        </button>
         {selectedNodeId && (
           <button
             type="button"
@@ -554,20 +653,9 @@ function FloatingParameters({ run }: { run: Run }) {
             <Icon name="close" size={13} />
           </button>
         )}
-        <button
-          type="button"
-          className={`wb-icon-btn sm wb-params-collapse ${collapsed ? 'is-collapsed' : ''}`}
-          title={collapsed ? 'Expand parameters' : 'Collapse parameters'}
-          aria-label={collapsed ? 'Expand parameters' : 'Collapse parameters'}
-          aria-expanded={!collapsed}
-          onClick={() => setCollapsed((c) => !c)}
-        >
-          <Icon name="chevron" size={14} />
-        </button>
       </header>
       {!collapsed && (
         <div className="wb-params-body">
-          {hint && <p className="wb-params-hint">{hint}</p>}
           <Inspector key={selectedNodeId ?? 'run'} run={run} embedded />
         </div>
       )}
@@ -575,17 +663,30 @@ function FloatingParameters({ run }: { run: Run }) {
   );
 }
 
+const WORKSPACE_TITLES: Record<string, string> = {
+  nodegraph: 'NODE GRAPH',
+  gallery: 'GALLERY',
+  views: 'VIEWS',
+  atlas: 'UV ATLAS',
+  coverage: 'COVERAGE',
+  logs: 'LOGS',
+};
+
 function WorkspacePanel({ run }: { run: Run }) {
   const previewTab = useStore((s) => s.previewTab);
   const setPreviewTab = useStore((s) => s.setPreviewTab);
   const selectedNodeId = useStore((s) => s.selectedNodeId);
   const selectNode = useStore((s) => s.selectNode);
+  const refreshRun = useStore((s) => s.refreshRun);
+  const pushToast = useStore((s) => s.pushToast);
+  const [menuOpen, setMenuOpen] = useState(false);
   const active = WORKSPACE_TABS.some((t) => t.id === previewTab)
     ? previewTab
     : 'nodegraph';
   const viewCount = (run.views ?? []).length;
   const mapCount = Object.keys(run.atlas ?? {}).length;
   const logCount = (run.logs ?? []).length;
+  const cost = totalCost(run);
 
   const badge = (id: string): ReactNode => {
     if (id === 'views' && viewCount > 0) return <span className="wb-tab-count">{viewCount}</span>;
@@ -597,6 +698,58 @@ function WorkspacePanel({ run }: { run: Run }) {
   return (
     <aside className="wb-workspace liquid-glass" aria-label="Workspace panel">
       <HudCorners />
+      <div className="wb-workspace-head">
+        <div className="wb-workspace-title" title={`${WORKSPACE_TITLES[active]} // ${run.name || run.id}`}>
+          <span className="wb-workspace-kicker">{WORKSPACE_TITLES[active]}</span>
+          <span className="wb-workspace-sep">//</span>
+          <span className="wb-workspace-run">{run.name || run.id}</span>
+          {active === 'nodegraph' && <span className="wb-workspace-suffix">Workflow</span>}
+        </div>
+        <div className="wb-workspace-head-right">
+          {cost != null && <span className="wb-head-cost" title="Total paid so far">{fmtCost(cost)}</span>}
+          <StatusBadge status={run.status} />
+          <div className="wb-head-menu-wrap">
+            <button
+              type="button"
+              className="wb-icon-btn sm"
+              aria-label="Run options"
+              title="Run options"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((o) => !o)}
+            >
+              <span className="wb-ellipsis" aria-hidden="true">···</span>
+            </button>
+            {menuOpen && (
+              <div className="wb-head-menu liquid-glass" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void refreshRun();
+                    pushToast('info', 'Run refreshed.');
+                  }}
+                >
+                  Refresh run
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    navigator.clipboard?.writeText(run.id).then(
+                      () => pushToast('success', 'Run id copied.'),
+                      () => pushToast('error', 'Could not copy run id.'),
+                    );
+                  }}
+                >
+                  Copy run id
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
       <div className="wb-workspace-tabs" role="tablist" aria-label="Workspace views">
         {WORKSPACE_TABS.map((t) => (
           <button
@@ -612,7 +765,11 @@ function WorkspacePanel({ run }: { run: Run }) {
           </button>
         ))}
       </div>
-      <div className="wb-workspace-body" role="tabpanel" id={`wb-panel-${active}`}>
+      <div
+        className={`wb-workspace-body ${active === 'nodegraph' ? 'is-graph' : ''}`}
+        role="tabpanel"
+        id={`wb-panel-${active}`}
+      >
         {active === 'nodegraph' && (
           <div className="wb-nodegraph-wrap">
             <RunGraph run={run} selectedId={selectedNodeId} onSelect={selectNode} />
@@ -896,8 +1053,6 @@ export default function Workbench() {
   }
 
   const cost = totalCost(run);
-  const nextLabel = nextStepLabel(run);
-  const nextSub = nextLabel.replace(/^next\s*[-–—:]\s*/i, '').trim();
   const remapNow = remapFromRun(run);
   const previewRemap: ViewerRemap = {
     roughnessMin: remapNow.roughness_min,
@@ -927,6 +1082,7 @@ export default function Workbench() {
           envIntensity={env}
           envRotation={rot}
           resetKey={resetKey}
+          offsetRight={0.30}
           label="3D model preview"
           emptyTitle="3D preview appears here"
           emptyHint="The clay mesh appears after Geometry Prep; the textured GLB replaces it after PBR / bake."
@@ -934,91 +1090,53 @@ export default function Workbench() {
         />
       </div>
       <div className="wb-vignette" aria-hidden="true" />
-      <span className="wb-frame-reticle tl" aria-hidden="true" />
-      <span className="wb-frame-reticle tr" aria-hidden="true" />
-      <span className="wb-frame-reticle bl" aria-hidden="true" />
-      <span className="wb-frame-reticle br" aria-hidden="true" />
 
       {/* ---- top-left navigation ------------------------------------ */}
       <TopNav run={run} runs={runs} />
 
       {/* ---- top-right actions -------------------------------------- */}
       <div className="wb-top-right">
-        <div className="wb-status-strip liquid-glass">
-          <HudCorners />
-          <span
-            className={`wb-health-dot ${healthOk ? 'ok' : metaError ? 'bad' : ''}`}
-            title={metaError ? 'Backend unreachable' : health ? 'Backend connected' : 'Checking'}
-          />
-          <StatusBadge status={run.status} />
-          <span className="wb-next-hint" title={run.next_action ?? ''}>
-            {run.next_action || 'No pending action'}
-          </span>
-          {live && (
-            <span className="wb-live-pill" title="Auto-refreshing while active">
-              <span className="live-dot" aria-hidden="true" /> live
-            </span>
+        <button
+          type="button"
+          className="wb-top-action wb-top-next glass-pill"
+          disabled={!canNext}
+          aria-busy={nextBusy || undefined}
+          title={
+            run.next_action
+              ? `Run the next step: ${run.next_action}`
+              : 'No pending action right now.'
+          }
+          onClick={() => void nextStep()}
+        >
+          {nextBusy ? (
+            <span className="spinner" aria-hidden="true" />
+          ) : (
+            <Icon name="play" size={14} />
           )}
-          {cost != null && (
-            <span className="wb-cost-chip" title="Total paid so far">
-              {fmtCost(cost)}
-            </span>
+          <span>Run Next</span>
+        </button>
+        <button
+          type="button"
+          className="wb-top-action wb-top-all"
+          disabled={!run.next_action || isDone || Boolean(busyLabel)}
+          aria-busy={allBusy || undefined}
+          title="Automatically run every remaining step until the run completes or an operator review is needed."
+          onClick={() => void runAll()}
+        >
+          {allBusy ? (
+            <span className="spinner" aria-hidden="true" />
+          ) : (
+            <Icon name="fast" size={14} />
           )}
-          <button
-            type="button"
-            className="wb-icon-btn sm"
-            title="Refresh run"
-            aria-label="Refresh run"
-            onClick={() => void manualRefresh()}
-          >
-            <span className={refreshing ? 'wb-spin' : ''}>
-              <Icon name="refresh" size={14} />
-            </span>
-          </button>
-        </div>
-
-        <div className="wb-action-row">
-          <button
-            type="button"
-            className="wb-action-btn wb-action-primary"
-            disabled={!canNext}
-            aria-busy={nextBusy || undefined}
-            title={
-              run.next_action
-                ? `Run the next step: ${run.next_action}`
-                : 'No pending action right now.'
-            }
-            onClick={() => void nextStep()}
-          >
-            {nextBusy ? (
-              <span className="spinner" aria-hidden="true" />
-            ) : (
-              <Icon name="play" size={17} />
-            )}
-            <span className="wb-action-text">
-              <strong>Run Next</strong>
-              <small>{isDone ? 'Complete' : nextSub || 'Ready'}</small>
-            </span>
-          </button>
-          <button
-            type="button"
-            className="wb-action-btn wb-action-all"
-            disabled={!run.next_action || isDone || Boolean(busyLabel)}
-            aria-busy={allBusy || undefined}
-            title="Automatically run every remaining step until the run completes or an operator review is needed."
-            onClick={() => void runAll()}
-          >
-            {allBusy ? (
-              <span className="spinner" aria-hidden="true" />
-            ) : (
-              <Icon name="fast" size={17} />
-            )}
-            <span className="wb-action-text">
-              <strong>Run All</strong>
-              <small>auto-advance</small>
-            </span>
-          </button>
-        </div>
+          <span>Run All</span>
+        </button>
+        <span
+          className={`wb-connected glass-pill ${healthOk ? 'is-ok' : metaError ? 'is-bad' : ''}`}
+          title={`${healthOk ? 'Backend connected' : metaError ? 'Backend unreachable' : 'Connecting'}${cost != null ? ` · spent ${fmtCost(cost)}` : ''}${run.next_action ? ` · next: ${run.next_action}` : ''}`}
+        >
+          <span className="wb-health-dot" aria-hidden="true" />
+          <span>{healthOk ? 'Connected' : metaError ? 'Offline' : 'Connecting'}</span>
+        </span>
 
         {busyLabel && (
           <div className="wb-live-activity liquid-glass" role="status" aria-live="polite">
@@ -1029,12 +1147,8 @@ export default function Workbench() {
                 {liveMessage || 'Backend is running… waiting for the next progress message'}
               </span>
             </div>
-            <span className="wb-live-count">
-              {liveEvents.length > 0 ? `${liveEvents.length} events` : 'running'}
-            </span>
           </div>
         )}
-
         {runError && (
           <div className="wb-inline-error liquid-glass" role="status">
             Refresh failed — showing last known state ({runError})

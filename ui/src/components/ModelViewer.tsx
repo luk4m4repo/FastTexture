@@ -103,6 +103,8 @@ interface Props {
   envRotation?: number;
   /** increment to reset the camera to its framed position */
   resetKey?: number;
+  /** shift the model left of centre (0..0.6 of model size) to clear overlays */
+  offsetRight?: number;
   className?: string;
   emptyTitle?: string;
   emptyHint?: string;
@@ -110,12 +112,12 @@ interface Props {
 }
 
 const CLAY = new THREE.MeshStandardMaterial({
-  color: 0xc3c9d4,
+  color: 0xd8d1bf,
   roughness: 0.92,
   metalness: 0.0,
 });
 const WIRE = new THREE.MeshBasicMaterial({
-  color: 0x8fb6ff,
+  color: 0xf2c65c,
   wireframe: true,
 });
 
@@ -136,6 +138,7 @@ export default function ModelViewer({
   envIntensity = 1,
   envRotation = 0,
   resetKey = 0,
+  offsetRight = 0,
   className = '',
   emptyTitle = 'No 3D preview yet',
   emptyHint = 'A GLB appears here once the pipeline produces one.',
@@ -163,7 +166,7 @@ export default function ModelViewer({
     if (!container) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0b0d13);
+    scene.background = new THREE.Color(0x48453a);
 
     const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 500);
     camera.position.set(2.2, 1.6, 2.6);
@@ -181,18 +184,18 @@ export default function ModelViewer({
     controls.minDistance = 0.2;
     controls.maxDistance = 80;
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.35));
-    const key = new THREE.DirectionalLight(0xffffff, 1.25);
+    scene.add(new THREE.AmbientLight(0xfff3dd, 0.42));
+    const key = new THREE.DirectionalLight(0xfff1d8, 1.3);
     key.position.set(5, 9, 6);
     scene.add(key);
-    const fill = new THREE.DirectionalLight(0xbcd2ff, 0.45);
+    const fill = new THREE.DirectionalLight(0xffdfae, 0.5);
     fill.position.set(-6, 3, -5);
     scene.add(fill);
 
-    const grid = new THREE.GridHelper(20, 40, 0x2c3550, 0x1a2131);
+    const grid = new THREE.GridHelper(20, 40, 0x8a826b, 0x6b6553);
     const gmat = grid.material as THREE.Material;
     gmat.transparent = true;
-    gmat.opacity = 0.45;
+    gmat.opacity = 0.32;
     scene.add(grid);
 
     // Image-based lighting from a generated room environment (no CDN/HDR).
@@ -317,11 +320,21 @@ export default function ModelViewer({
         st.scene.add(root);
         st.model = root;
 
-        const dist = (maxDim / (2 * Math.tan((cameraFov(st.camera) * Math.PI) / 360))) * 1.45;
+        const dist = (maxDim / (2 * Math.tan((cameraFov(st.camera) * Math.PI) / 360))) * 1.46;
         const dir = new THREE.Vector3(1, 0.55, 1).normalize();
+        const target = center.clone();
+        if (offsetRight) {
+          // shift the look target to screen-right so the model sits in the
+          // open viewport area left of the workspace panel
+          const forward = dir.clone().negate();
+          const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0));
+          if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+          right.normalize();
+          target.addScaledVector(right, maxDim * offsetRight);
+        }
         st.framing = {
-          position: center.clone().addScaledVector(dir, dist),
-          target: center.clone(),
+          position: target.clone().addScaledVector(dir, dist),
+          target,
         };
         st.camera.position.copy(st.framing.position);
         st.camera.near = Math.max(dist / 500, 0.01);
