@@ -66,6 +66,7 @@ function CoveragePanel({ run }: { run: Run }) {
         <ArtifactImage
           runId={run.id}
           path={coverage}
+          version={run.updated_at}
           alt="Coverage heat map"
           fit="contain"
           fallbackText="coverage image missing"
@@ -126,6 +127,7 @@ function CoveragePanel({ run }: { run: Run }) {
         <ArtifactImage
           runId={run.id}
           path={image}
+          version={run.updated_at}
           alt="Coverage heat map"
           fit="contain"
           fallbackText="coverage image missing"
@@ -210,6 +212,7 @@ function ViewsTab({ run }: { run: Run }) {
                 <ArtifactImage
                   runId={run.id}
                   path={view.clay_path}
+                  version={run.updated_at}
                   alt={`Clay for ${view.name ?? view.id}`}
                   fallbackText="clay pending"
                 />
@@ -219,6 +222,7 @@ function ViewsTab({ run }: { run: Run }) {
                 <ArtifactImage
                   runId={run.id}
                   path={view.generated_path}
+                  version={run.updated_at}
                   alt={`Generated ${view.name ?? view.id}`}
                   fallbackText="generated pending"
                 />
@@ -337,6 +341,7 @@ function AtlasTab({ run }: { run: Run }) {
             <ArtifactImage
               runId={run.id}
               path={active.path}
+              version={run.updated_at}
               alt={`${active.name} full size`}
               fit="contain"
               fallbackText="missing"
@@ -569,7 +574,7 @@ function CompareTab({ run }: { run: Run }) {
         <div className="compare-pane">
           <div className="compare-label">{leftChoice.label}</div>
           <ModelViewer
-            url={artifactUrl(run.id, leftChoice.path)}
+            url={artifactUrl(run.id, leftChoice.path, run.updated_at)}
             runId={run.id}
             mode={mode}
             envIntensity={env}
@@ -582,7 +587,7 @@ function CompareTab({ run }: { run: Run }) {
         <div className="compare-pane">
           <div className="compare-label">{rightChoice.label}</div>
           <ModelViewer
-            url={artifactUrl(run.id, rightChoice.path)}
+            url={artifactUrl(run.id, rightChoice.path, run.updated_at)}
             runId={run.id}
             mode={mode}
             envIntensity={env}
@@ -778,7 +783,7 @@ function ModelTab({ run }: { run: Run }) {
       </details>
 
       <ModelViewer
-        url={artifactUrl(run.id, run.latest_preview_glb ?? '')}
+        url={artifactUrl(run.id, run.latest_preview_glb ?? '', run.updated_at)}
         runId={run.id}
         mode={mode}
         remap={previewRemap}

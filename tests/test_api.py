@@ -92,6 +92,8 @@ def test_api_smoke(client: TestClient):
     r = client.get(f"/api/artifacts/{run_id}/view_packets/clay_turnaround.png")
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("image/png")
+    # artifacts are mutable (bakes/GLBs overwritten in place) -> never cache
+    assert "no-store" in r.headers.get("cache-control", "")
 
     # ---- share before it's ready â†’ 409 with guidance ---------------------- #
     r = client.get(f"/api/runs/{run_id}/share")

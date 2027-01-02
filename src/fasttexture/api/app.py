@@ -439,6 +439,10 @@ def create_app() -> FastAPI:
                 "paid_calls_possible": False}
 
     # ---- artifacts ------------------------------------------------------- #
+    # Artifacts are MUTABLE: bakes/GLBs/previews are overwritten in place when a
+    # run is regenerated. Never let the browser cache them heuristically.
+    _no_store = {"Cache-Control": "no-store, max-age=0"}
+
     @app.get("/api/artifacts/{run_id}/{path:path}")
     async def get_artifact(run_id: str, path: str) -> FileResponse:
         root = run_dir(run_id)          # validates run id
@@ -447,7 +451,7 @@ def create_app() -> FastAPI:
         target = jail(root, path)       # raises 404 on traversal attempts
         if not target.is_file():
             raise HTTPException(status_code=404, detail="artifact not found")
-        return FileResponse(target)
+        return FileResponse(target, headers=_no_store)
 
     # ---- share ----------------------------------------------------------- #
     @app.get("/api/runs/{run_id}/share")
@@ -476,7 +480,7 @@ def create_app() -> FastAPI:
         index = root / "share" / "index.html"
         if not index.exists():
             raise HTTPException(status_code=404, detail="share bundle not exported")
-        return FileResponse(index)
+        return FileResponse(index, headers={"Cache-Control": "no-store, max-age=0"})
 
     @app.get("/share/{run_id}/{path:path}")
     async def share_asset(run_id: str, path: str) -> FileResponse:
@@ -484,7 +488,7 @@ def create_app() -> FastAPI:
         target = jail(root, path)
         if not target.is_file():
             raise HTTPException(status_code=404, detail="not found")
-        return FileResponse(target)
+        return FileResponse(target, headers={"Cache-Control": "no-store, max-age=0"})
 
     ui_dist = Path(__file__).resolve().parent.parent.parent.parent / "ui" / "dist"
     if ui_dist.is_dir():

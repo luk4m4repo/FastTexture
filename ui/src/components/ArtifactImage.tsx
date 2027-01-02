@@ -6,6 +6,8 @@ interface Props {
   path?: string | null;
   alt?: string;
   className?: string;
+  /** Cache-busting version for mutable artifact paths (e.g. run.updated_at). */
+  version?: string | number | null;
   /** Rendered instead of the image when path is missing. */
   fallbackText?: string;
   /** object-fit style for the img element. */
@@ -21,13 +23,14 @@ export default function ArtifactImage({
   path,
   alt = '',
   className = '',
+  version,
   fallbackText = 'No image',
   fit = 'cover',
 }: Props) {
   const [state, setState] = useState<'idle' | 'loading' | 'ok' | 'error'>(
     'idle',
   );
-  const url = path ? artifactUrl(runId, path) : '';
+  const url = path ? artifactUrl(runId, path, version) : '';
 
   useEffect(() => {
     setState(url ? 'loading' : 'idle');

@@ -228,7 +228,7 @@ export default function ShareReport() {
         </div>
         <div className="share-viewer">
           <ModelViewer
-            url={artifactUrl(run.id, run.latest_preview_glb ?? '')}
+            url={artifactUrl(run.id, run.latest_preview_glb ?? '', run.updated_at)}
             label="Shared model preview"
             emptyTitle="No GLB in this share bundle"
             emptyHint="The shared folder does not include a preview model."

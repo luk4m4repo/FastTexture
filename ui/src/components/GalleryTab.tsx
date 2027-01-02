@@ -245,7 +245,7 @@ export default function GalleryTab({ run }: { run: Run }) {
                 title="Open fullscreen gallery (← / → to browse)"
               >
                 <div className="gallery-thumb">
-                  <img src={artifactUrl(run.id, item.image)} alt={item.label} loading="lazy" />
+                  <img src={artifactUrl(run.id, item.image, run.updated_at)} alt={item.label} loading="lazy" />
                   <span className="gallery-cat-badge">{CATEGORY_LABELS[item.category] ?? item.category}</span>
                   {item.version != null && <span className="gallery-ver">v{item.version}</span>}
                   {item.current && <span className="gallery-current">current</span>}
@@ -309,7 +309,7 @@ export default function GalleryTab({ run }: { run: Run }) {
                       }}>
                 ⧉ Copy prompt
               </button>
-              <a className="btn btn-ghost btn-sm" href={artifactUrl(run.id, current.image)}
+              <a className="btn btn-ghost btn-sm" href={artifactUrl(run.id, current.image, run.updated_at)}
                  target="_blank" rel="noreferrer" title="Open original file in a new tab">
                 ↗ Original
               </a>
@@ -324,7 +324,7 @@ export default function GalleryTab({ run }: { run: Run }) {
             <button type="button" className="lb-nav lb-prev" aria-label="Previous image (Left arrow)"
                     onClick={() => step(-1)} disabled={filtered.length < 2}>‹</button>
             <div className="lb-stage">
-              <img src={artifactUrl(run.id, current.image)} alt={current.label} />
+              <img src={artifactUrl(run.id, current.image, run.updated_at)} alt={current.label} />
             </div>
             <button type="button" className="lb-nav lb-next" aria-label="Next image (Right arrow)"
                     onClick={() => step(1)} disabled={filtered.length < 2}>›</button>
@@ -354,7 +354,7 @@ export default function GalleryTab({ run }: { run: Run }) {
                   </p>
                   {current.overlay && (
                     <figure className="lb-overlay">
-                      <img src={artifactUrl(run.id, current.overlay)} alt="Registration overlay" />
+                      <img src={artifactUrl(run.id, current.overlay, run.updated_at)} alt="Registration overlay" />
                       <figcaption>clay mask vs generated silhouette</figcaption>
                     </figure>
                   )}

@@ -44,24 +44,30 @@ function isAbsolute(path: string): boolean {
  * Resolve an artifact to a usable URL.
  * - normal mode: /api/artifacts/<run_id>/<relative path>
  * - share mode:  relative path from share_data.json, as-is
+ *
+ * Pass a version (e.g. run.updated_at) for mutable artifacts (GLB / preview
+ * images) so a regenerated file gets a fresh URL and never hits a stale
+ * in-session browser cache.
  */
-export function artifactUrl(runId: string | undefined, path: string): string {
+export function artifactUrl(runId: string | undefined, path: string, version?: string | number | null): string {
   if (!path) return '';
   if (isAbsolute(path)) return path;
   const rel = path.replace(/^[\\/]+/g, '').replace(/\\/g, '/');
-  if (isShareMode()) return `${shareBase}${rel}`;
-  if (rel.startsWith('api/')) return `/${rel}`;
-  if (!runId) return rel;
+  const q = version != null && String(version) ? `?v=${encodeURIComponent(String(version))}` : '';
+  if (isShareMode()) return `${shareBase}${rel}${q}`;
+  if (rel.startsWith('api/')) return `/${rel}${q}`;
+  if (!runId) return `${rel}${q}`;
   return `/api/artifacts/${encodeURIComponent(runId)}/${rel
     .split('/')
     .map(encodeURIComponent)
-    .join('/')}`;
+    .join('/')}${q}`;
 }
 
 /** Resolve a plain asset (GLB etc.) — same rules as artifactUrl. */
-export function assetUrl(runId: string | undefined, path: string | undefined): string {
+export function assetUrl(runId: string | undefined, path: string | undefined,
+                         version?: string | number | null): string {
   if (!path) return '';
-  return artifactUrl(runId, path);
+  return artifactUrl(runId, path, version);
 }
 
 async function request<T>(
