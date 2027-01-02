@@ -126,6 +126,24 @@ class BakeSettings(BaseModel):
     remap: MapRemapSettings = Field(default_factory=MapRemapSettings)
 
 
+class ConsistencySettings(BaseModel):
+    """Cross-view consistency pipeline knobs (all free CPU work, no extra paid calls
+    except the optional secondary design anchor sheet)."""
+    model_config = ConfigDict(extra="forbid")
+
+    design_anchors: bool = True        # 2x2 design anchor sheet(s) instead of the tiny grid
+    extra_anchor_sheet: bool = True    # secondary anchor sheet (top/bottom) when budget allows
+    shared_albedo: bool = True         # design seed + shared-albedo conditioning of views
+    curvature_guides: bool = True      # procedural curvature/cavity wear guide per view
+    palette_lock: bool = True          # gentle palette anchoring before shared-albedo projection
+    palette_strength: float = 0.45     # 0 = off, 1 = full statistical colour transfer
+    overlap_conflict_check: bool = True
+    conflict_delta_e: float = 18.0     # Lab ΔE threshold on overlapping texels
+    conflict_min_overlap: float = 0.02 # min fraction of a view's texels overlapping known albedo
+    auto_retry_conflicts: bool = True  # retry once automatically on overlap conflict
+    shared_albedo_res: int = 256       # atlas resolution used for the shared albedo render
+
+
 class RunSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -143,6 +161,7 @@ class RunSettings(BaseModel):
     gen_aspect: str = "1:1"
     gen_image_size: str = "1024x1024"
     bake: BakeSettings = Field(default_factory=BakeSettings)
+    consistency: ConsistencySettings = Field(default_factory=ConsistencySettings)
 
 
 class AssetInfo(BaseModel):
@@ -223,6 +242,7 @@ class ViewRecord(BaseModel):
     prompt_hash: str | None = None
     error: str | None = None
     note: str | None = None
+    conflict: dict[str, Any] | None = None   # overlap conflict vs shared albedo (consistency)
     created_at: str = ""
     updated_at: str = ""
 
@@ -311,6 +331,7 @@ class RunDoc(BaseModel):
     art_direction_path: str = "art_direction.md"
     refs: list[str] = Field(default_factory=list)
     style_sheet: str | None = None
+    design_sheets: list[dict[str, Any]] = Field(default_factory=list)
     style_approved: bool = False
     views: list[ViewRecord] = Field(default_factory=list)
     nodes: list[NodeRecord] = Field(default_factory=list)
@@ -319,6 +340,8 @@ class RunDoc(BaseModel):
     latest_bake: int | None = None
     latest_preview_glb: str | None = None
     albedo_preview: dict[str, Any] | None = None
+    shared_albedo: dict[str, Any] | None = None
+    design_palette: list[list[int]] = Field(default_factory=list)
     coverage: CoverageSummary | None = None
     errors: list[dict[str, Any]] = Field(default_factory=list)
     logs: list[dict[str, Any]] = Field(default_factory=list)

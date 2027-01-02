@@ -45,7 +45,7 @@ from ..core.workspace import (
 )
 from ..providers.base import ImageRequest, ImageResult, cost_per_image
 from ..providers.registry import get_image_provider, get_provider_spec
-from . import packaging, prompts, webjobs
+from . import packaging, prompts, shared_albedo, webjobs
 from . import share as share_mod
 from .pbr_stage import run_pbr_for_view
 from .registration import register_view
@@ -240,6 +240,7 @@ class RunController:
         self._image_override = image_provider
         self._pbr_override = pbr_provider
         self._mask_cache: dict[str, np.ndarray] = {}
+        self._faces_cache: dict[str, np.ndarray] = {}
 
     # ------------------------------------------------------------------ #
     @property
@@ -408,42 +409,138 @@ class RunController:
             self.store.log(doc, "style look sheet ready — generating all views")
         return self._views_unit(doc)
 
+    def _build_clay_anchor_sheet(self, doc: RunDoc, plan: dict, sheet_index: int) -> Path | None:
+        """Compose the untextured clay panels in the exact design sheet grid."""
+        cols, rows = int(plan["cols"]), int(plan["rows"])
+        size = 1024
+        sheet = Image.new("RGB", (size, size), (24, 26, 30))
+        cw, ch = max(1, size // cols), max(1, size // rows)
+        placed = 0
+        for i, name in enumerate(plan.get("views") or []):
+            clay = self.dir / "view_packets" / name / "clay.png"
+            if not clay.exists():
+                continue
+            try:
+                img = Image.open(clay).convert("RGB")
+            except OSError:
+                continue
+            margin = max(1, min(cw, ch) // 40)
+            tw, th = max(1, cw - 2 * margin), max(1, ch - 2 * margin)
+            scale = min(tw / max(img.width, 1), th / max(img.height, 1))
+            nw = max(1, int(round(img.width * scale)))
+            nh = max(1, int(round(img.height * scale)))
+            resized = img.resize((nw, nh), Image.Resampling.LANCZOS)
+            col, row = i % cols, i // cols
+            sheet.paste(resized, (col * cw + (cw - nw) // 2, row * ch + (ch - nh) // 2))
+            placed += 1
+        if not placed:
+            return None
+        out = self.dir / "design" / "anchors" / f"clay_sheet_{sheet_index}.png"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        sheet.save(out, format="PNG")
+        return out
+
     def _gen_style_sheet(self, doc: RunDoc) -> str:
-        self.store.log(doc, f"Requesting style sheet from {doc.settings.provider}…")
+        self.store.log(doc, f"Requesting design anchor sheet from {doc.settings.provider}…")
         art = prompts.read_art_direction(self.dir, doc.art_direction_path)
         names = [v.name for v in doc.views]
-        prompt = prompts.style_sheet_prompt(art, names, cols=3 if len(names) <= 6 else 5)
-        refs: list[Path] = [self.dir / r for r in doc.refs]
-        turnaround = self.dir / "view_packets" / "clay_turnaround.png"
-        if turnaround.exists():
-            refs.append(turnaround)
-        meta: dict[str, Any] = {
-            "kind": "style_sheet",
-            "run_root": str(self.dir),
-            "run_id": self.run_id,
-            "panels": [
-                {"name": v.name,
-                 "clay": str(self.dir / "view_packets" / v.name / "clay.png"),
-                 "material_id": str(self.dir / "view_packets" / v.name / "material_id.png")}
-                for v in doc.views
-            ],
-            "materials": self._material_names(),
-            "palette": self._material_palette(),
-            "turnaround_refs": [str(turnaround)] if turnaround.exists() else [],
-        }
-        outcome = self._generate_image(doc, kind="style_sheet", view_name="",
-                                       prompt=prompt, refs=refs, meta=meta)
-        if outcome["status"] == "pending":
-            self.store.log(doc, outcome["message"])
-            return outcome["message"]
-        if outcome["status"] == "failed":
-            raise ProviderError(outcome["message"], provider=doc.settings.provider)
-        doc.style_sheet = outcome["path"]
+        cfg = doc.settings.consistency
+        if cfg.design_anchors:
+            plans = prompts.plan_design_anchors(names)
+        else:
+            cols = 3 if len(names) <= 6 else 5
+            rows = max(1, (len(names) + cols - 1) // cols)
+            plans = [{
+                "views": names, "cols": cols, "rows": rows,
+                "positions": [{"name": n, "col": i % cols, "row": i // cols}
+                              for i, n in enumerate(names)],
+            }]
+        if not plans:
+            raise ValidationError("no views configured — cannot build a design anchor sheet")
         node = doc.node("style_draft")
-        if node:
-            node.params["sheet_version"] = outcome.get("version", 1)
-        self.store.log(doc, f"style sheet generated ({outcome['provider']})")
-        return f"style sheet ready: {outcome['path']} — next: draft views"
+        chain = _provider_chain(doc.settings.provider)
+        spec = get_provider_spec(chain[0]) if chain else None
+        paid = bool(getattr(spec, "paid", False))
+        sheets: list[dict] = []
+        for i, plan in enumerate(plans):
+            sheet_key = "" if i == 0 else f"style{i + 1}"
+            if i > 0:
+                if not cfg.extra_anchor_sheet or doc.settings.provider == "web_manual":
+                    break
+                if paid:
+                    try:
+                        budgets.check(doc, paid=True, cost=cost_per_image())
+                    except BudgetExceeded as exc:
+                        self.store.log(
+                            doc, f"secondary design anchor sheet skipped: {exc}", level="warning")
+                        break
+            clay_sheet = self._build_clay_anchor_sheet(doc, plan, i)
+            prompt = prompts.design_sheet_prompt(
+                art, plan["views"], int(plan["cols"]), int(plan["rows"]))
+            refs: list[Path] = []
+            if clay_sheet is not None:
+                refs.append(clay_sheet)
+            refs += [self.dir / r for r in doc.refs]
+            meta: dict[str, Any] = {
+                "kind": "style_sheet",
+                "run_root": str(self.dir),
+                "run_id": self.run_id,
+                "panels": [
+                    {"name": v.name,
+                     "clay": str(self.dir / "view_packets" / v.name / "clay.png"),
+                     "material_id": str(self.dir / "view_packets" / v.name / "material_id.png")}
+                    for v in doc.views
+                ],
+                "design_anchor": {
+                    "sheet_index": i, "cols": plan["cols"], "rows": plan["rows"],
+                    "views": list(plan["views"]), "positions": plan["positions"],
+                },
+                "materials": self._material_names(),
+                "palette": self._material_palette(),
+                "turnaround_refs": [str(clay_sheet)] if clay_sheet else [],
+            }
+            outcome = self._generate_image(doc, kind="style_sheet", view_name=sheet_key,
+                                           prompt=prompt, refs=refs, meta=meta)
+            if outcome["status"] == "pending":
+                self.store.log(doc, outcome["message"])
+                return outcome["message"]
+            if outcome["status"] == "failed":
+                if i == 0:
+                    raise ProviderError(outcome["message"], provider=doc.settings.provider)
+                self.store.log(doc, f"secondary design anchor sheet failed: "
+                                    f"{outcome['message']} — continuing with the primary sheet",
+                               level="warning")
+                break
+            sheets.append({
+                "path": outcome["path"],
+                "views": list(plan["views"]),
+                "cols": plan["cols"],
+                "rows": plan["rows"],
+                "positions": plan["positions"],
+                "sheet_index": i,
+            })
+            if node:
+                if i == 0:
+                    node.params["sheet_version"] = outcome.get("version", 1)
+                else:
+                    versions = dict(node.params.get("sheet_versions") or {})
+                    versions[sheet_key] = outcome.get("version", 1)
+                    node.params["sheet_versions"] = versions
+                node.params["design_sheets"] = [s["path"] for s in sheets]
+        if not sheets:
+            raise ProviderError("no design anchor sheet generated", provider=doc.settings.provider)
+        doc.design_sheets = sheets
+        doc.style_sheet = sheets[0]["path"]
+        doc.shared_albedo = None
+        doc.design_palette = []
+        try:
+            shared_albedo.reset_outputs(self.dir)
+        except OSError:
+            pass
+        self.store.log(doc, f"design anchor sheet ready ({len(sheets)} sheet(s): "
+                            + "; ".join(", ".join(s["views"]) for s in sheets) + ")")
+        return (f"style sheet ready: {doc.style_sheet} — next: draft views "
+                f"({len(sheets)} design sheet(s))")
 
     # ---- views ---------------------------------------------------------- #
     def _views_unit(self, doc: RunDoc) -> str:
@@ -458,6 +555,10 @@ class RunController:
             if v.generated and v.status in {ViewStatus.GENERATED, ViewStatus.GENERATING}:
                 self._register(doc, v)
 
+        # consistency: build the design seed + shared albedo before views
+        self._consistency_prepare(doc)
+        self._ingest_pending_accepted(doc)
+
         generated_names: list[str] = []
         while True:
             pending = [v for v in doc.views
@@ -471,20 +572,37 @@ class RunController:
                 # manual web fallback: one job folder at a time, stop the batch
                 return msg
             generated_names.append(target.name)
+            if target.status == ViewStatus.ACCEPTED and target.conflict and target.conflict.get("conflict"):
+                self._settle_view_consistency(doc, target)
 
         # Registration's "needs_review" band is informational once the whole
         # set exists: keep the view usable and let the operator override with
-        # Reject / Retry instead of approving every single view.
-        soft_review = [v for v in doc.views if v.status == ViewStatus.NEEDS_REVIEW]
+        # Reject / Retry instead of approving every single view.  Overlap
+        # conflict flags (consistency) are NOT auto-accepted — they need a
+        # decision.
+        soft_review = [v for v in doc.views if v.status == ViewStatus.NEEDS_REVIEW
+                       and not (v.conflict and v.conflict.get("conflict"))]
         for v in soft_review:
             v.status = ViewStatus.ACCEPTED
             v.note = "accepted in review band — reject or retry to override"
             iou = v.registration.iou if v.registration else 0.0
             self.store.log(doc, f"registration {v.name}: accepted in review band (IoU {iou:.3f})")
+            self._ingest_view_into_shared(doc, v)
+            if v.conflict and v.conflict.get("conflict"):
+                self._settle_view_consistency(doc, v)
 
+        conflict_pending = [v.name for v in doc.views
+                            if v.status == ViewStatus.NEEDS_REVIEW
+                            and v.conflict and v.conflict.get("conflict")]
         accepted = [v for v in doc.views if v.status == ViewStatus.ACCEPTED]
         rejected = [v.name for v in doc.views if v.status == ViewStatus.REJECTED]
 
+        if conflict_pending:
+            msg = (f"overlap conflict flagged for {len(conflict_pending)} view(s): "
+                   f"{', '.join(conflict_pending)} — they disagree with the established albedo. "
+                   "Accept (Action: accept_view) or Retry/Reject them, then Next.")
+            self.store.log(doc, msg, level="warning")
+            return msg
         if generated_names:
             # Pause here: the whole set is now visible for review.
             msg = (f"generated {len(generated_names)} view(s): {', '.join(generated_names)} — "
@@ -561,17 +679,144 @@ class RunController:
         msg = self._pbr_unit(doc)
         return f"albedo approved ({len(accepted)} view(s)) — {msg}"
 
+    # ---- consistency helpers (shared albedo / design seed) --------------- #
+    def _shared_enabled(self, doc: RunDoc) -> bool:
+        cfg = doc.settings.consistency
+        return bool(cfg.shared_albedo and cfg.design_anchors
+                    and not (doc.shared_albedo or {}).get("disabled"))
+
+    def _disable_shared(self, doc: RunDoc, reason: str) -> None:
+        doc.shared_albedo = {"disabled": True, "error": reason[:300]}
+        self.store.log(doc, f"shared albedo disabled for this run: {reason}", level="warning")
+
+    def _consistency_prepare(self, doc: RunDoc) -> None:
+        if not self._shared_enabled(doc):
+            return
+        try:
+            shared_albedo.sync(self.store, doc)
+        except Exception as exc:  # consistency must never break the run
+            self._disable_shared(doc, f"seed sync failed: {exc}")
+
+    def _ingest_view_into_shared(self, doc: RunDoc, view: ViewRecord, *,
+                                 conflict_retry: bool = False,
+                                 accept_conflict: bool = False) -> dict | None:
+        if not self._shared_enabled(doc):
+            return None
+        try:
+            info = shared_albedo.ingest(
+                self.store, doc, view,
+                commit_if_clean=True, accept_conflict=accept_conflict)
+        except Exception as exc:
+            self._disable_shared(doc, f"projection failed for {view.name}: {exc}")
+            return None
+        if info is not None:
+            if conflict_retry:
+                info["retried"] = True
+            view.conflict = info
+        return info
+
+    def _ingest_pending_accepted(self, doc: RunDoc) -> None:
+        """Ingest accepted views that are not yet reflected in the shared albedo."""
+        if not self._shared_enabled(doc):
+            return
+        meta_views = (doc.shared_albedo or {}).get("views") or []
+        for v in doc.views:
+            if v.status == ViewStatus.ACCEPTED and v.generated and v.name not in meta_views:
+                self._ingest_view_into_shared(doc, v)
+
+    def _can_auto_retry_conflict(self, doc: RunDoc, view: ViewRecord) -> bool:
+        cfg = doc.settings.consistency
+        if not cfg.auto_retry_conflicts or doc.settings.provider == "web_manual":
+            return False
+        chain = _provider_chain(doc.settings.provider)
+        spec = get_provider_spec(chain[0]) if chain else None
+        paid = bool(getattr(spec, "paid", False))
+        if paid and not budgets.can_spend(doc, paid=True, cost=cost_per_image()):
+            return False
+        return True
+
+    def _flag_conflict(self, doc: RunDoc, view: ViewRecord) -> None:
+        info = view.conflict or {}
+        view.status = ViewStatus.NEEDS_REVIEW
+        de = info.get("delta_e")
+        thr = info.get("threshold", 0.0)
+        view.note = (f"overlap conflict with established albedo "
+                     f"(ΔE {de:.1f} > {thr:.0f}) — accept or retry"
+                     if de is not None else "overlap conflict — review")
+        self.store.log(doc, f"view {view.name}: {view.note}", level="warning")
+
+    def _settle_view_consistency(self, doc: RunDoc, view: ViewRecord) -> None:
+        """Auto-retry once on overlap conflict, otherwise flag for review."""
+        info = view.conflict or {}
+        if not info.get("conflict"):
+            return
+        if not info.get("retried") and self._can_auto_retry_conflict(doc, view):
+            view.conflict = {**info, "retried": True}
+            self.store.log(
+                doc,
+                f"overlap conflict on {view.name} (ΔE {info.get('delta_e')} > "
+                f"{info.get('threshold')}) — auto-retrying once with the established albedo",
+                level="warning")
+            self._gen_view(doc, view, role="view", conflict_retry=True)
+            info = view.conflict or {}
+            if not info.get("conflict") and view.status == ViewStatus.ACCEPTED:
+                return
+        if info.get("conflict") and view.status == ViewStatus.ACCEPTED:
+            self._flag_conflict(doc, view)
+
+    def _visible_faces(self, view_name: str) -> np.ndarray:
+        if view_name not in self._faces_cache:
+            self._faces_cache[view_name] = shared_albedo.visible_faces(self.dir, view_name)
+        return self._faces_cache[view_name]
+
+    # ---- view ordering --------------------------------------------------- #
     def _choose_next_view(self, doc: RunDoc, pending: list[ViewRecord]) -> ViewRecord:
-        accepted = [v for v in doc.views if v.status == ViewStatus.ACCEPTED]
-        if not accepted:
+        if len(pending) == 1:
             return pending[0]
-        acc_masks = [self._small_mask(v.name) for v in accepted]
-        best, best_score = pending[0], -1.0
+        if not self._shared_enabled(doc):
+            accepted = [v for v in doc.views if v.status == ViewStatus.ACCEPTED]
+            if not accepted:
+                return pending[0]
+            acc_masks = [self._small_mask(v.name) for v in accepted]
+            best, best_score = pending[0], -1.0
+            for cand in pending:
+                m = self._small_mask(cand.name)
+                score = max(self._iou(m, am) for am in acc_masks)
+                if score > best_score:
+                    best, best_score = cand, score
+            return best
+        # 1) seeded anchor views first (they carry a design panel), in sheet order
+        anchors = shared_albedo.anchor_views(doc, self.dir)
+        anchor_rank = {n: i for i, n in enumerate(anchors)}
+        anchor_pending = [v for v in pending if v.name in anchor_rank]
+        if anchor_pending:
+            return min(anchor_pending, key=lambda v: (anchor_rank[v.name], v.index))
+        # 2) then the view whose visible 3D surface is best covered already
+        #    (real face visibility, never silhouette IoU — front/back confusion)
+        covered: set[int] = set()
+        for name in anchors:
+            faces = self._visible_faces(name)
+            if len(faces):
+                covered.update(int(x) for x in faces)
+        for v in doc.views:
+            if v.status == ViewStatus.ACCEPTED and v.generated:
+                faces = self._visible_faces(v.name)
+                if len(faces):
+                    covered.update(int(x) for x in faces)
+        covered_arr = np.fromiter(sorted(covered), dtype=np.int64) if covered else np.zeros(0, np.int64)
+        best, best_key = pending[0], (-1.0, -pending[0].index)
         for cand in pending:
-            m = self._small_mask(cand.name)
-            score = max(self._iou(m, am) for am in acc_masks)
-            if score > best_score:
-                best, best_score = cand, score
+            faces = self._visible_faces(cand.name)
+            if len(faces) and len(covered_arr):
+                overlap = float(np.isin(faces, covered_arr).sum()) / max(1, len(faces))
+            else:
+                acc_masks = [self._small_mask(v.name) for v in doc.views
+                             if v.status == ViewStatus.ACCEPTED]
+                m = self._small_mask(cand.name)
+                overlap = max((self._iou(m, am) for am in acc_masks), default=0.0)
+            key = (round(overlap, 6), -cand.index)
+            if key > best_key:
+                best, best_key = cand, key
         return best
 
     def _best_overlap(self, doc: RunDoc, view: ViewRecord) -> ViewRecord | None:
@@ -587,13 +832,27 @@ class RunController:
                 best, best_iou = acc, iou
         return best
 
-    def _gen_view(self, doc: RunDoc, view: ViewRecord, *, role: str) -> str:
+    def _gen_view(self, doc: RunDoc, view: ViewRecord, *, role: str,
+                  conflict_retry: bool = False) -> str:
         art = prompts.read_art_direction(self.dir, doc.art_direction_path)
-        overlap = self._best_overlap(doc, view)
-        # Look reference: the matching panel cropped from the style sheet (a
-        # full 10-panel collage biases the model toward redrawing a collage).
+        cfg = doc.settings.consistency
+        shared_on = self._shared_enabled(doc)
+        overlap = None if shared_on else self._best_overlap(doc, view)
+
+        # Look reference: the matching design panel for anchor views (a whole
+        # multi-panel sheet biases toward redrawing a collage); otherwise the
+        # shared-albedo render carries the look.
         style_ref: Path | None = None
-        if doc.style_sheet and (self.dir / doc.style_sheet).exists():
+        style_is_panel = False
+        try:
+            if cfg.design_anchors:
+                style_ref = shared_albedo.panel_for_view(doc, self.dir, view.name)
+                style_is_panel = style_ref is not None
+        except Exception:
+            style_ref = None
+        if style_ref is None and not cfg.design_anchors and doc.style_sheet \
+                and (self.dir / doc.style_sheet).exists():
+            # legacy mode: crop the matching panel from the old multi-view sheet
             style_path = self.dir / doc.style_sheet
             crop = prompts.style_panel_crop(
                 style_path,
@@ -601,10 +860,42 @@ class RunController:
                 view.index, len(doc.views),
             )
             style_ref = crop or style_path
+            style_is_panel = crop is not None
+
+        # Current shared-albedo re-render from this camera (preserve painted
+        # surfaces; flat grey = still blank)
+        albedo_ref: Path | None = None
+        if shared_on:
+            try:
+                cond = shared_albedo.condition_for_view(self.store, doc, view.name)
+            except Exception as exc:
+                self._disable_shared(doc, f"condition render failed: {exc}")
+                cond = None
+                shared_on = False
+                overlap = self._best_overlap(doc, view)
+            if cond is not None:
+                albedo_ref = self.dir / cond["path"]
+        if style_ref is None and albedo_ref is None and doc.style_sheet \
+                and (self.dir / doc.style_sheet).exists():
+            # last-resort look reference: the primary design sheet itself
+            style_ref = self.dir / doc.style_sheet
+            style_is_panel = False
+
+        # Procedural curvature/cavity wear guide
+        curv_ref: Path | None = None
+        if cfg.curvature_guides:
+            cp = self.dir / "view_packets" / view.name / "curvature.png"
+            if cp.exists():
+                curv_ref = cp
+
         prompt = prompts.view_prompt(
             art, view.name,
             overlap_view=overlap.name if overlap else None,
             has_style_ref=style_ref is not None,
+            has_albedo_ref=albedo_ref is not None,
+            has_curvature_ref=curv_ref is not None,
+            conflict_retry=conflict_retry,
+            style_is_panel=style_is_panel,
         )
         # The clay render comes FIRST: it is the authoritative geometry guide.
         refs: list[Path] = []
@@ -615,6 +906,10 @@ class RunController:
             refs.append(style_ref)
         if clay.exists() and style_ref is not None:
             refs.append(style_ref)
+        if albedo_ref is not None:
+            refs.append(albedo_ref)
+        if curv_ref is not None:
+            refs.append(curv_ref)
         if overlap and overlap.generated:
             refs.append(self.dir / overlap.generated)
         if doc.refs:
@@ -648,10 +943,14 @@ class RunController:
         view.cost_usd += outcome.get("cost", 0.0)
         view.job_key = outcome.get("key")
         view.error = None
+        view.conflict = None
         view.updated_at = _now()
         self._register(doc, view)
-        return f"view {view.name}: {view.registration.decision if view.registration else 'generated'}" \
-               f" (IoU {view.registration.iou:.3f})" if view.registration else f"view {view.name} generated"
+        if view.status == ViewStatus.ACCEPTED:
+            self._ingest_view_into_shared(doc, view, conflict_retry=conflict_retry)
+        return (f"view {view.name}: {view.registration.decision if view.registration else 'generated'}"
+                f" (IoU {view.registration.iou:.3f})") if view.registration \
+            else f"view {view.name} generated"
 
     def _register(self, doc: RunDoc, view: ViewRecord) -> RegistrationResult:
         mask = self.dir / "view_packets" / view.name / "mask.png"
@@ -928,8 +1227,20 @@ class RunController:
             raise ValidationError(f"view {view} has no generated image")
         if rec.status == ViewStatus.GENERATED or rec.registration is None:
             self._register(doc, rec)
+        was_conflict = bool(rec.conflict and rec.conflict.get("conflict"))
         rec.status = ViewStatus.ACCEPTED
         rec.note = note or rec.note
+        if self._shared_enabled(doc):
+            info = self._ingest_view_into_shared(doc, rec, accept_conflict=True)
+            if info is not None:
+                if was_conflict or (rec.conflict and rec.conflict.get("conflict")):
+                    rec.conflict = {**(rec.conflict or info), "conflict": False,
+                                    "accepted_conflict": True, "resolved": True}
+                    rec.note = note or "accepted despite overlap conflict"
+                    self.store.log(doc, f"view {rec.name}: overlap conflict accepted by "
+                                        "operator — unknown areas projected into shared albedo")
+                else:
+                    rec.conflict = info
         self._maybe_advance_views(doc)
         return f"view {view} accepted" + (f" ({note})" if note else "")
 
@@ -940,6 +1251,7 @@ class RunController:
         if rec is None:
             raise ValidationError(f"unknown view: {view}")
         rec.status = ViewStatus.REJECTED
+        rec.conflict = None
         rec.note = note or "rejected by operator"
         self._maybe_advance_views(doc)
         return f"view {view} rejected" + (f" ({note})" if note else "")
@@ -1009,7 +1321,10 @@ class RunController:
         start = NODE_IDS.index("style_draft")
         invalidated = list(NODE_IDS[start:])
         doc.style_sheet = None
+        doc.design_sheets = []
         doc.style_approved = False
+        doc.shared_albedo = None
+        doc.design_palette = []
         now = _now()
         for v in doc.views:
             v.generated = None
@@ -1021,6 +1336,7 @@ class RunController:
             v.job_key = None
             v.provider = None
             v.locked = False
+            v.conflict = None
             v.updated_at = now
         doc.latest_bake = None
         doc.latest_preview_glb = None
@@ -1028,6 +1344,10 @@ class RunController:
         doc.coverage = None
         doc.share = None
         doc.stale_nodes = []
+        try:
+            shared_albedo.reset_outputs(self.dir)
+        except OSError:
+            pass
         doc.state = RunState.STYLE_DRAFT
         self.store.log(
             doc,
@@ -1137,7 +1457,8 @@ class RunController:
 
         cleared = False
         for sub in ("geometry", "view_packets", "generated_views", "pbr_packets",
-                    "bake", "package", "share", "coverage", "preview", "previews"):
+                    "bake", "package", "share", "coverage", "preview", "previews",
+                    "shared_albedo", "design"):
             target = self.dir / sub
             if target.exists():
                 cleared = True
@@ -1151,11 +1472,14 @@ class RunController:
         if cleared:
             doc.state = RunState.INTAKE
             doc.style_sheet = None
+            doc.design_sheets = []
             doc.style_approved = False
             doc.bakes = []
             doc.latest_bake = None
             doc.latest_preview_glb = None
             doc.albedo_preview = None
+            doc.shared_albedo = None
+            doc.design_palette = []
             doc.coverage = None
             doc.share = None
             doc.errors = []
@@ -1180,7 +1504,8 @@ class RunController:
                 "mesh must be .obj, .fbx, .glb, .gltf, .stl, .ply or .usd/.usda/.usdc/.usdz")
         prev_name = doc.asset.name
         for sub in ("geometry", "view_packets", "generated_views", "pbr_packets",
-                    "bake", "package", "share", "coverage", "preview", "previews"):
+                    "bake", "package", "share", "coverage", "preview", "previews",
+                    "shared_albedo", "design"):
             shutil.rmtree(self.dir / sub, ignore_errors=True)
         inputs = self.dir / "inputs"
         if inputs.is_dir():
@@ -1193,11 +1518,14 @@ class RunController:
         doc.asset.name = prev_name or doc.asset.name
         doc.state = RunState.INTAKE
         doc.style_sheet = None
+        doc.design_sheets = []
         doc.style_approved = False
         doc.bakes = []
         doc.latest_bake = None
         doc.latest_preview_glb = None
         doc.albedo_preview = None
+        doc.shared_albedo = None
+        doc.design_palette = []
         doc.coverage = None
         doc.share = None
         doc.errors = []
@@ -1214,6 +1542,7 @@ class RunController:
             v.provider = None
             v.cost_usd = 0.0
             v.job_key = None
+            v.conflict = None
             v.updated_at = _now()
         self.store.log(doc, f"mesh replaced with {rel_mesh_path} — all downstream output "
                             "(geometry, views, PBR, bakes, package, share) cleared; back to intake")
@@ -1234,6 +1563,7 @@ class RunController:
             rec.pbr = None
             rec.status = ViewStatus.PENDING
             rec.error = None
+            rec.conflict = None
             rec.note = note or "retry requested"
             rec.updated_at = _now()
             self.store.mark_stale(doc, ["surface_bake"])
@@ -1242,11 +1572,14 @@ class RunController:
                              RunState.COVERAGE, RunState.PACKAGE, RunState.SHARE,
                              RunState.DONE, RunState.ALBEDO_REVIEW}:
                 doc.state = RunState.VIEWS
+            self._consistency_prepare(doc)
             self.store.log(doc, f"retrying view {view}"
                                 + (f": {note}" if note else "") + "…")
             # Retry regenerates the view immediately (one image call) so the
             # operator sees progress right away instead of a silent queue.
             msg = self._gen_view(doc, rec, role="view")
+            if rec.status == ViewStatus.ACCEPTED and rec.conflict and rec.conflict.get("conflict"):
+                self._settle_view_consistency(doc, rec)
             return f"view {view} retried: {msg}"
 
         # global retry: failed views first
@@ -1288,6 +1621,13 @@ class RunController:
                 if node:
                     node.params["nonce"] = int(_now().replace("-", "").replace(":", "").replace("T", "")[:14])
                 doc.style_sheet = None
+                doc.design_sheets = []
+                doc.shared_albedo = None
+                doc.design_palette = []
+                try:
+                    shared_albedo.reset_outputs(self.dir)
+                except OSError:
+                    pass
             doc.stale_nodes = []
             doc.state = target
             self.store.log(doc, f"retry: re-running from {earliest} ({target.value})")
@@ -1313,6 +1653,7 @@ class RunController:
             rec.pbr = None
             rec.status = ViewStatus.PENDING
             rec.error = None
+            rec.conflict = None
             rec.note = "retry all requested"
             rec.updated_at = _now()
             count += 1
@@ -1351,12 +1692,28 @@ class RunController:
                         view: ViewRecord | None = None) -> dict[str, Any]:
         """Run (or reuse) one image job.  Content-hash keyed: no duplicates."""
         run_root = self.dir
-        version = (view.version + 1) if view is not None else \
-            int((doc.node("style_draft").params.get("sheet_version", 0)) + 1
-                if kind == "style_sheet" else 1)
         nonce = 0
-        if kind == "style_sheet" and doc.node("style_draft"):
-            nonce = int(doc.node("style_draft").params.get("nonce", 0))
+        if view is not None:
+            version = view.version + 1
+        elif kind == "style_sheet":
+            node = doc.node("style_draft")
+            key_name = view_name or "primary"
+            if key_name == "primary":
+                version = int(node.params.get("sheet_version", 0) if node else 0) + 1
+            else:
+                # Only bump the secondary sheet's version on an explicit
+                # regeneration (doc.style_sheet already set); crash recovery
+                # with style_sheet=None must reuse cached jobs.
+                versions = (node.params.get("sheet_versions") or {}) if node else {}
+                # Crash recovery (style_sheet=None but design_sheets still
+                # recorded) must reuse cached jobs; explicit regeneration
+                # bumps the version.
+                fresh_gen = bool(doc.style_sheet) or not any(
+                    s.get("path") for s in (doc.design_sheets or []))
+                version = (int(versions.get(key_name, 0)) + 1) if fresh_gen else 1
+            nonce = int(node.params.get("nonce", 0)) if node else 0
+        else:
+            version = 1
 
         chain = _provider_chain(doc.settings.provider)
         spec = get_provider_spec(chain[0]) if chain else None

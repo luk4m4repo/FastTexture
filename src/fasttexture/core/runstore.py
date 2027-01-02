@@ -151,11 +151,16 @@ class RunStore:
     def _fill_node(self, node: NodeRecord, doc: RunDoc) -> None:
         if node.id == "sequential_views":
             node.outputs = [v.name for v in doc.views]
+            shared = doc.shared_albedo or {}
             node.params = {
                 "count": len(doc.views),
                 "accepted": sum(1 for v in doc.views if v.status == ViewStatus.ACCEPTED),
                 "pending": sum(1 for v in doc.views if v.status in {ViewStatus.PENDING, ViewStatus.STALE}),
+                "conflicts": sum(1 for v in doc.views
+                                 if v.conflict and v.conflict.get("conflict")),
             }
+            if shared.get("known_island_frac") is not None:
+                node.params["shared_known"] = shared.get("known_island_frac")
             node.provider = doc.settings.provider
             node.cost = round(sum(v.cost_usd for v in doc.views), 4)
             node.artifacts = [v.generated for v in doc.views if v.generated]
@@ -197,7 +202,10 @@ class RunStore:
                 node.params = {"version": bake.version, **{k: bake.stats.get(k) for k in ("atlas_size", "observed_frac") if k in bake.stats}}
                 node.status = NodeStatus.DONE if node.status == NodeStatus.PENDING and doc.state not in {RunState.BAKE} else node.status
         elif node.id == "style_draft":
-            node.artifacts = [doc.style_sheet] if doc.style_sheet else []
+            sheets = [s.get("path") for s in doc.design_sheets if s.get("path")]
+            if not sheets and doc.style_sheet:
+                sheets = [doc.style_sheet]
+            node.artifacts = sheets
             node.provider = doc.settings.provider
         elif node.id == "coverage_repair" and doc.coverage:
             node.params = doc.coverage.model_dump()
@@ -302,9 +310,10 @@ def derive_next_action(doc: RunDoc) -> str:
         if doc.settings.provider == "web_manual":
             return "Manual web mode: fill the job folders under web_jobs/ then `fasttexture import-web`."
         if not doc.style_sheet:
-            return "Next: generate the style look sheet — 1 image (look reference for every view)."
-        return ("Style look sheet ready — Next generates all views in one run "
-                "(one paid image per view; review and Retry any view afterwards).")
+            return ("Next: generate the design anchor sheet — 2x2 orthographic look sheet "
+                    "(the canonical design seed for every view).")
+        return ("Style look sheet ready — Next generates all views in one consistent run "
+                "(design seed + shared albedo + curvature guides; one paid image per view).")
     if s == RunState.NEEDS_STYLE_REVIEW:
         return "Review the look sheet; edit art_direction.md if needed, then approve the style (action: approve_style)."
     if s == RunState.VIEWS:
@@ -314,6 +323,12 @@ def derive_next_action(doc: RunDoc) -> str:
                 return f"Manual web mode: complete pending web_jobs ({len(pending)} view(s) left), then import-web, then next."
             return (f"Next generates all {len(pending)} remaining view(s) in one batch — "
                     "review the set afterwards and Retry any you dislike.")
+        conflicts = [v.name for v in doc.views
+                     if v.status == ViewStatus.NEEDS_REVIEW
+                     and v.conflict and v.conflict.get("conflict")]
+        if conflicts:
+            return (f"Overlap conflict flagged for {', '.join(conflicts)} — they disagree with "
+                    "the established albedo; accept (accept_view) or Retry/Reject them, then Next.")
         return ("All views generated — review the set, Retry/Reject any view you want to redo, "
                 "then Next bakes the Albedo Preview (BaseColor-only 3D preview, free).")
     if s == RunState.ALBEDO_REVIEW:

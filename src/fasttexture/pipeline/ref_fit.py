@@ -73,8 +73,18 @@ def _grid(images: list[Image.Image], size: int = 1024, cols: int | None = None) 
     return sheet
 
 
+def _look_label(path: Path) -> str:
+    n = path.name.lower()
+    if "curvature" in n:
+        return "CURVATURE — wear at bright, grime in dark"
+    if "albedo_condition" in n or "anchored" in n:
+        return "CURRENT ALBEDO — preserve painted areas"
+    return "LOOK REFERENCE"
+
+
 def _geometry_look_sheet(geometry: Image.Image, looks: list[Image.Image],
-                        size: int = 1024) -> Image.Image:
+                         labels: list[str] | None = None,
+                         size: int = 1024) -> Image.Image:
     """Two-column reference sheet: LEFT = clay geometry, RIGHT = look refs."""
     sheet = Image.new("RGB", (size, size), BG)
     draw = ImageDraw.Draw(sheet)
@@ -86,15 +96,29 @@ def _geometry_look_sheet(geometry: Image.Image, looks: list[Image.Image],
     sheet.paste(left, (6, header))
     draw.rectangle((0, 0, half - 2, size - 1), outline=BORDER, width=2)
     _label(draw, (12, 10), "GEOMETRY — trace this", 22)
-    # right: style / look references only
-    right_inner = half - 12
-    if len(looks) == 1:
-        right = _contain(looks[0], right_inner, body)
+    # right: look / albedo / wear references only (labelled so the model can
+    # tell the current-albedo and curvature panels apart)
+    right_x = half + 6
+    right_w = half - 12
+    panel_n = min(4, len(looks))
+    if panel_n == 1:
+        right = _contain(looks[0], right_w, body)
+        sheet.paste(right, (right_x, header))
+        if labels:
+            _label(draw, (right_x + 6, header + 6), labels[0][:30], 18)
     else:
-        right = _grid(looks[:4], size=right_inner, cols=2)
-        if right.size[1] != body:
-            right = _contain(right, right_inner, body)
-    sheet.paste(right, (half + 6, header))
+        cols = 2
+        rows = (panel_n + cols - 1) // cols
+        tile_w = right_w // cols
+        tile_h = body // rows
+        for i in range(panel_n):
+            r, c = divmod(i, cols)
+            tile = _contain(looks[i], tile_w - 8, tile_h - 8)
+            x = right_x + c * tile_w + 4
+            y = header + r * tile_h + 4
+            sheet.paste(tile, (x, y))
+            if labels and i < len(labels):
+                _label(draw, (x + 4, y + 4), labels[i][:26], 16)
     _label(draw, (half + 12, 10), "STYLE — colors/materials only", 22)
     return sheet
 
@@ -153,24 +177,30 @@ def fit_refs_for_provider(*, kind: str, view: str, prompt: str, refs: list[Path]
     if kind == "view":
         geometry = valid[0][1]
         looks = [img for _, img in valid[1:]]
+        labels = [_look_label(p) for p, _ in valid[1:]]
         if max_refs == 1:
-            sheet = _geometry_look_sheet(geometry, looks)
+            sheet = _geometry_look_sheet(geometry, looks, labels=labels)
             out = _save(sheet, run_root, view, f"{fp}:geo-look:{view}")
             suffix = (
                 "\n\nIMPORTANT reference layout: the single attached image is a two-panel "
                 "reference sheet. The LEFT panel is the exact clay render (authoritative "
                 "geometry, camera angle and framing) — trace its silhouette pixel-for-pixel. "
                 "The RIGHT panel is the style look reference only (palette, materials, wear) — "
-                "never copy its shape, framing or composition. Output ONLY the single textured "
-                "view described above, filling the whole frame; do not reproduce the two-panel "
-                "layout, borders, labels or background from the reference sheet."
+                "never copy its shape, framing or composition. Labelled sub-panels on the "
+                "right may include the CURRENT ALBEDO render (preserve the colours, materials "
+                "and motifs already painted there; flat mid-grey means still blank) and/or a "
+                "CURVATURE guide (bright ridges = edge wear/chips, dark creases = grime). "
+                "Output ONLY the single textured view described above, filling the whole "
+                "frame; do not reproduce the two-panel layout, borders, labels or background "
+                "from the reference sheet."
             )
             return [out], prompt + suffix
         # max_refs >= 2: keep clay + first look refs; merge the rest into one look sheet
         keep_n = max_refs - 1
         keep = [p for p, _ in valid[:keep_n]]
         rest = [img for _, img in valid[keep_n:]]
-        sheet = _refs_sheet(rest, ["LOOK REFERENCE"] * len(rest))
+        rest_labels = labels[keep_n:]
+        sheet = _refs_sheet(rest, rest_labels or ["LOOK REFERENCE"] * len(rest))
         out = _save(sheet, run_root, view, f"{fp}:looks:{keep_n}:{view}")
         merged = keep + [out]
         if keep_n == 1:
@@ -178,13 +208,17 @@ def fit_refs_for_provider(*, kind: str, view: str, prompt: str, refs: list[Path]
                 "\n\nIMPORTANT reference layout: the SECOND attached image is a combined "
                 "look-reference sheet (style panel + other look references). Use its panels "
                 "only for palette, materials, surface detail and wear — never for geometry, "
-                "silhouette or framing; the FIRST attached image (clay) remains authoritative."
+                "silhouette or framing; the FIRST attached image (clay) remains authoritative. "
+                "Labelled panels may include the CURRENT ALBEDO render (preserve the painted "
+                "colours, materials and motifs; flat mid-grey = still blank) and/or a "
+                "CURVATURE guide (bright ridges = edge wear, dark creases = grime)."
             )
         else:
             suffix = (
                 "\n\nThe LAST attached image is a combined look-reference sheet containing "
-                "several references — use it only for palette, materials and surface detail; "
-                "never copy its layout or silhouette."
+                "several references — use it only for palette, materials and surface detail "
+                "(CURRENT ALBEDO panels preserve already-painted areas; CURVATURE panels "
+                "guide wear/grime placement); never copy its layout or silhouette."
             )
         return merged, prompt + suffix
 

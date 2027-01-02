@@ -18,6 +18,7 @@ from ..core.schemas import RunDoc, ViewPacket
 from ..core.workspace import atomic_write_json, safe_join
 from . import cameras as cameras_mod
 from .ao import vertex_ao
+from .curvature import curvature_guide, load_curvature, save_curvature, vertex_curvature
 from .fbx import maybe_convert
 from .mesh import Mesh
 from .obj_parser import parse_obj
@@ -83,7 +84,8 @@ def load_mesh_for_run(run_root: Path, mesh_rel: str,
 
 
 def _write_guides(run_root: Path, mesh: Mesh, cam: dict[str, Any], res: int,
-                  mesh_hash: str, r: dict[str, Any]) -> ViewPacket:
+                  mesh_hash: str, r: dict[str, Any],
+                  curvature: tuple[np.ndarray, np.ndarray] | None = None) -> ViewPacket:
     name = cam["name"]
     vp_dir = run_root / "view_packets" / name
     vp_dir.mkdir(parents=True, exist_ok=True)
@@ -92,20 +94,26 @@ def _write_guides(run_root: Path, mesh: Mesh, cam: dict[str, Any], res: int,
     save_png(vp_dir / "material_id.png", r["material_rgb"])
     save_png(vp_dir / "depth_norm.png", r["depth_norm"])
     save_png(vp_dir / "mask.png", (r["mask"].astype(np.uint8)) * 255)
+    guides = {
+        "clay": f"view_packets/{name}/clay.png",
+        "normal": f"view_packets/{name}/normal.png",
+        "material_id": f"view_packets/{name}/material_id.png",
+        "depth": f"view_packets/{name}/depth.npy",
+        "depth_norm": f"view_packets/{name}/depth_norm.png",
+        "mask": f"view_packets/{name}/mask.png",
+    }
+    if curvature is not None:
+        conv, cav = curvature
+        save_png(vp_dir / "curvature.png",
+                 curvature_guide(mesh, conv, cav, r, res))
+        guides["curvature"] = f"view_packets/{name}/curvature.png"
     np.save(vp_dir / "depth.npy", np.where(np.isfinite(r["depth"]), r["depth"], 1e9).astype(np.float32))
     packet = ViewPacket(
         name=name,
         camera=cam,
         resolution=res,
         aspect=1.0,
-        guides={
-            "clay": f"view_packets/{name}/clay.png",
-            "normal": f"view_packets/{name}/normal.png",
-            "material_id": f"view_packets/{name}/material_id.png",
-            "depth": f"view_packets/{name}/depth.npy",
-            "depth_norm": f"view_packets/{name}/depth_norm.png",
-            "mask": f"view_packets/{name}/mask.png",
-        },
+        guides=guides,
         mesh_hash=mesh_hash,
         visible_frac=round(float(r["mask"].mean()), 4),
         created_at=_now(),
@@ -115,10 +123,13 @@ def _write_guides(run_root: Path, mesh: Mesh, cam: dict[str, Any], res: int,
 
 
 def render_camera_guides(run_root: Path, mesh: Mesh, cam: dict[str, Any], res: int,
-                         mesh_hash: str = "") -> ViewPacket:
+                         mesh_hash: str = "",
+                         curvature: tuple[np.ndarray, np.ndarray] | None = None) -> ViewPacket:
     """Rasterize one camera's guides and visibility cache (free)."""
+    if curvature is None:
+        curvature = load_curvature(run_root, mesh)
     r = rasterize_view(mesh, cam, res, want_guides=True)
-    packet = _write_guides(run_root, mesh, cam, res, mesh_hash, r)
+    packet = _write_guides(run_root, mesh, cam, res, mesh_hash, r, curvature=curvature)
     vis_dir = run_root / "geometry" / "visibility"
     vis_dir.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
@@ -181,6 +192,13 @@ def prepare_geometry(store, doc: RunDoc) -> dict[str, Any]:
 
     tan, bitan = mesh.tangents()
     np.savez_compressed(geo / "tangents.npz", tangent=tan, bitangent=bitan)
+    note("Geometry: computing curvature / cavity wear guides…")
+    try:
+        curvature = vertex_curvature(mesh)
+        save_curvature(run_root, *curvature)
+    except Exception as exc:  # curvature guides are best-effort
+        curvature = None
+        store.log(doc, f"geometry curvature skipped: {exc}", level="warning")
     note("Geometry: computing vertex ambient occlusion…")
     try:
         ao = vertex_ao(mesh, seed=doc.settings.seed)
@@ -197,7 +215,7 @@ def prepare_geometry(store, doc: RunDoc) -> dict[str, Any]:
     total_cams = len(cams)
     for cam_idx, cam in enumerate(cams, start=1):
         note(f"Rendering clay guide {cam_idx}/{total_cams}: {cam['name']}…")
-        packet = render_camera_guides(run_root, mesh, cam, res, mesh_hash)
+        packet = render_camera_guides(run_root, mesh, cam, res, mesh_hash, curvature=curvature)
         per_view_frac[cam["name"]] = packet.visible_frac
         # record guide paths on the run's view record (graph UI needs them)
         rec = doc.view(cam["name"])

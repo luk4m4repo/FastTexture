@@ -55,7 +55,9 @@ def test_art_direction_change_resets_to_style_sheet_step(workspace: Path):
     ctrl, rec = _new_run(workspace)
     doc = ctrl.load()
     first_sheet = doc.style_sheet
-    assert len([r for r in rec.records if r[0] == "style_sheet"]) == 1
+    # 6 views → primary 2x2 anchor sheet (front/right/back/left) + top/bottom sheet
+    assert len([r for r in rec.records if r[0] == "style_sheet"]) == 2
+    assert len(doc.design_sheets) == 2
     assert not [r for r in rec.records if r[0] == "view"]
     assert "views" in doc.next_action.lower()  # before edit: look sheet is ready
 
@@ -77,7 +79,7 @@ def test_art_direction_change_resets_to_style_sheet_step(workspace: Path):
     assert doc.state == RunState.STYLE_DRAFT
     assert doc.style_sheet and doc.style_sheet != first_sheet
     style_calls = [r for r in rec.records if r[0] == "style_sheet"]
-    assert len(style_calls) == 2
+    assert len(style_calls) == 4
     assert "matte blue panels" in style_calls[-1][2]
     prompt_file = (ctrl.dir / doc.style_sheet).parent / "prompt.txt"
     assert "matte blue panels" in prompt_file.read_text(encoding="utf-8")
@@ -141,7 +143,7 @@ def test_legacy_stale_style_sheet_self_heals_on_next(workspace: Path):
     doc = ctrl.load()
     assert "style sheet ready" in msg.lower()
     assert doc.stale_nodes == []
-    assert len([r for r in rec.records if r[0] == "style_sheet"]) == 2
+    assert len([r for r in rec.records if r[0] == "style_sheet"]) == 4
     assert not [r for r in rec.records if r[0] == "view"]
 
 

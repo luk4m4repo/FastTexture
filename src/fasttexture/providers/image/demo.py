@@ -182,6 +182,21 @@ class DemoImageProvider(ImageProvider):
             return None
         bundle = Path(__file__).resolve().parents[2] / "demo" / "spaceship"
         if req.kind == "style_sheet":
+            anchor = meta.get("design_anchor")
+            if isinstance(anchor, dict):
+                names = [str(n) for n in anchor.get("views") or []]
+                cols, rows = int(anchor.get("cols") or 2), int(anchor.get("rows") or 2)
+                imgs = []
+                for name in names:
+                    vp = bundle / "views" / f"{name}.jpg"
+                    if not vp.is_file():
+                        imgs = []
+                        break
+                    imgs.append(_load(vp))
+                if imgs:
+                    data = _compose_design_sheet(imgs, cols, rows)
+                    if data is not None:
+                        return _png(data), "image/png"
             p = bundle / "style.jpg"
         else:
             view = req.view or str(meta.get("view", ""))
@@ -215,8 +230,18 @@ class DemoImageProvider(ImageProvider):
     # ------------------------------------------------------------------ #
     def _style_sheet(self, meta: dict[str, Any], seed: int) -> bytes:
         panels = meta.get("panels") or []
+        by_name = {str(p.get("name")): p for p in panels}
+        anchor = meta.get("design_anchor") if isinstance(meta.get("design_anchor"), dict) else None
+        if anchor:
+            names = [str(n) for n in anchor.get("views") or []]
+            cols, rows = int(anchor.get("cols") or 2), int(anchor.get("rows") or 2)
+            ordered = [by_name[n] for n in names if n in by_name]
+        else:
+            ordered = list(panels)
+            cols = 3 if len(ordered) <= 6 else 5
+            rows = max(1, (len(ordered) + cols - 1) // cols)
         images: list[np.ndarray] = []
-        for panel in panels:
+        for panel in ordered:
             clay_path = panel.get("clay")
             if not clay_path or not Path(clay_path).exists():
                 continue
@@ -240,8 +265,7 @@ class DemoImageProvider(ImageProvider):
             raise ProviderError("demo: no panels available for style sheet", provider=self.name)
 
         res = images[0].shape[0]
-        cols = 3 if len(images) <= 6 else 5
-        rows = (len(images) + cols - 1) // cols
+        rows = max(rows, (len(images) + cols - 1) // cols)
         sheet = np.full((rows * res, cols * res, 3), 24, np.uint8)
         for i, img in enumerate(images):
             if img.shape[0] != res:
@@ -250,6 +274,27 @@ class DemoImageProvider(ImageProvider):
             sheet[r * res:(r + 1) * res, c * res:(c + 1) * res] = img
         sheet = _stamp_badge(sheet, "DEMO STYLE SHEET / NOT AI")
         return _png(sheet)
+
+
+def _compose_design_sheet(images: list[np.ndarray], cols: int, rows: int,
+                          size: int = 1024) -> np.ndarray | None:
+    """Compose bundled final views into the design anchor sheet grid."""
+    if not images:
+        return None
+    cols = max(1, cols)
+    rows = max(1, rows)
+    cw, ch = size // cols, size // rows
+    sheet = Image.new("RGB", (size, size), (24, 26, 30))
+    for i, arr in enumerate(images):
+        col, row = i % cols, i // cols
+        if row >= rows:
+            break
+        img = Image.fromarray(arr).convert("RGB")
+        scale = min(cw / max(img.width, 1), ch / max(img.height, 1))
+        nw, nh = max(1, int(round(img.width * scale))), max(1, int(round(img.height * scale)))
+        img = img.resize((nw, nh), Image.Resampling.LANCZOS)
+        sheet.paste(img, (col * cw + (cw - nw) // 2, row * ch + (ch - nh) // 2))
+    return np.asarray(sheet)
 
 
 def _png(arr: np.ndarray) -> bytes:

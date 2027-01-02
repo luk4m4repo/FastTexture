@@ -104,7 +104,7 @@ Precedence: explicit `FASTTEXTURE_ENV_FILE`, launch-directory `.env`, `FASTTEXTU
 | `derived` (PBR) | Deterministic local PBR fallback | No credentials; always available |
 | `demo` | Offline bundled Spaceship replay / synthetic test provider | No credentials; paid calls = 0 |
 
-Providers with a single-reference limit (e.g. FLUX Kontext, custom endpoints) automatically receive one labelled reference sheet combining the clay geometry guide and the style reference, with matching prompt instructions. Model overrides use `FASTTEXTURE_<PROVIDER>_MODEL` / `_BASE_URL` env vars; the custom endpoint URL must be HTTPS (plain HTTP is accepted only for localhost proxies like `http://localhost:20128/v1`).
+Providers with a single-reference limit (e.g. FLUX Kontext, custom endpoints) automatically receive one labelled reference sheet combining the clay geometry guide with the look / current-albedo / curvature references, with matching prompt instructions. Model overrides use `FASTTEXTURE_<PROVIDER>_MODEL` / `_BASE_URL` env vars; the custom endpoint URL must be HTTPS (plain HTTP is accepted only for localhost proxies like `http://localhost:20128/v1`).
 
 ### 3. Usage: The Web Workbench
 
@@ -113,8 +113,8 @@ Providers with a single-reference limit (e.g. FLUX Kontext, custom endpoints) au
 **Workflow Steps:**
 1. **New run:** upload a mesh, reference images and art direction. Pick image provider, PBR provider and budget. The mesh can be replaced later from the Intake node (all downstream artifacts become stale).
 2. **Next — Prepare geometry:** clay guides, cameras and clay 3D preview (free).
-3. **Next — Generate look sheet:** one image defining palette/materials. Inspect it; retry if needed.
-4. **Next — Generate all views:** every view generated in one batch with live SSE logs. Review in **Views** / **Gallery**: retry, reject or accept individual views; registration overlays show alignment. **Retry all views** redoes the set.
+3. **Next — Generate design anchor sheet(s):** large 2×2 orthographic design sheet (front/right/back/left) plus an automatic top/bottom sheet when budget allows. This sheet is the canonical design seed for every view.
+4. **Next — Generate all views:** every view generated in one consistent batch with live SSE logs. Consistency is automatic and free: the design panels are projected into a shared albedo seed, each view is conditioned on the current shared-albedo re-render from its own camera plus a procedural curvature/cavity wear guide (bright ridges = edge wear, dark creases = grime), color is gently palette-anchored, and accepted views are projected back into the shared albedo (sticky — established paint is never overwritten) with an overlap-conflict check (auto-retry once, then flag for review). Views are ordered by real 3D visibility overlap, never silhouette IoU. Review in **Views** / **Gallery**: retry, reject or accept individual views; registration overlays show alignment. **Retry all views** redoes the set.
 5. **Next — Albedo Preview:** free BaseColor-only bake shown on the 3D model (`preview/albedo.glb`, neutral matte material). Inspect colouring, motifs and seams here **before** any PBR map generation — Retry/Reject views or edit art direction and Next rebuilds the preview for free; when satisfied, Next proceeds.
 6. **Next — Compute PBR:** pick `derived`, `image` or `fal` and toggle which maps to generate in the PBR node. Changing provider or maps invalidates cached PBR.
 7. **PBR Acceptance:** review cloud PBR thumbnails per view; accept, reject (→ derived) or retry; then Next.
