@@ -121,6 +121,8 @@ Providers with a single-reference limit (e.g. FLUX Kontext, custom endpoints) au
 8. **Next — Bake:** 1024² atlas by default, free and repeatable. Tune maps live in **3D model → Map remap**, then **Apply & re-bake maps**.
 9. **Next — Coverage → Package → Share:** exports the GLB, textures, manifest, contact sheet and static share report. Use **Iterations** and **Gallery** to inspect everything.
 
+**Workbench layout:** the run workbench is a full-bleed 3D viewport over a warm-charcoal canvas, with frosted liquid-glass overlays: a top-left nav bar (Home, Settings, open-run tabs), top-right **Run Next** / **Run All** actions, a right-side workspace panel (Nodegraph, Gallery, Views, UV Atlas, Coverage, Logs) and a floating **Node parameters** panel that follows the node selected in the vertical nodegraph. Viewport controls (material mode, env/rotation, camera reset, live map remap, bake-iteration compare) sit bottom-left.
+
 **Result:** final exports live in the run folder:
 
 ```text

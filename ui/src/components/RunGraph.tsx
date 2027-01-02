@@ -1,11 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import {
   Background,
   BackgroundVariant,
   Controls,
-  EdgeLabelRenderer,
   Handle,
-  MiniMap,
+  MarkerType,
   Position,
   ReactFlow,
   ReactFlowProvider,
@@ -19,8 +26,9 @@ import '@xyflow/react/dist/style.css';
 
 import {
   PIPELINE,
-  buildEdges,
+  VERTICAL_ROWS,
   buildGraph,
+  buildVerticalEdges,
   focusNodeId,
   nodeInfo,
   socketColor,
@@ -28,17 +36,369 @@ import {
   type NodeDef,
 } from '../graph/topology';
 import { artifactUrl } from '../api';
-import type { Run } from '../types';
+import type { Run, RunNode, RunView } from '../types';
 import {
   canonicalStatus,
+  clip,
   fmtCost,
   normalizeArtifacts,
-  normalizeSockets,
   statusLabel,
 } from '../util';
+import ModelViewer from './ModelViewer';
 
 /* ------------------------------------------------------------------ */
-/* node data                                                           */
+/* vertical layout metrics                                             */
+/* ------------------------------------------------------------------ */
+
+const NODE_W = 248;
+const COL_GAP = 24;
+const ROW_GAP = 50;
+const BASE_H = 78;
+
+const PREVIEW_H: Record<string, number> = {
+  intake: 136,
+  art_direction: 96,
+  geometry_prep: 116,
+  coverage_plan: 98,
+  style_draft: 122,
+  sequential_views: 116,
+  registration: 106,
+  albedo_preview: 122,
+  pbr: 106,
+  pbr_acceptance: 106,
+  geometry_maps: 104,
+  surface_bake: 122,
+  coverage_repair: 108,
+  package: 122,
+  share: 104,
+};
+
+function nodeHeight(id: string): number {
+  return BASE_H + (PREVIEW_H[id] ?? 96);
+}
+
+interface LayoutPos {
+  x: number;
+  y: number;
+  h: number;
+}
+
+function computeLayout(extraIds: string[]): {
+  pos: Map<string, LayoutPos>;
+  width: number;
+  height: number;
+} {
+  const defs = new Map(PIPELINE.map((d) => [d.id, d]));
+  const maxCols = Math.max(2, ...VERTICAL_ROWS.map((r) => r.length));
+  const width = maxCols * NODE_W + (maxCols - 1) * COL_GAP;
+  const pos = new Map<string, LayoutPos>();
+  let y = 0;
+  const rows = [...VERTICAL_ROWS];
+  if (extraIds.length > 0) rows.push(extraIds);
+  for (const row of rows) {
+    const rowW = row.length * NODE_W + Math.max(0, row.length - 1) * COL_GAP;
+    let x = (width - rowW) / 2;
+    let rowH = 0;
+    for (const id of row) {
+      const h = defs.has(id) ? nodeHeight(id) : 150;
+      pos.set(id, { x, y, h });
+      x += NODE_W + COL_GAP;
+      rowH = Math.max(rowH, h);
+    }
+    y += rowH + ROW_GAP;
+  }
+  return { pos, width, height: y };
+}
+
+/* ------------------------------------------------------------------ */
+/* inline node previews                                                */
+/* ------------------------------------------------------------------ */
+
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === 'object' && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : null;
+}
+
+function asString(v: unknown): string {
+  return typeof v === 'string' ? v : '';
+}
+
+function isImagePath(p: string): boolean {
+  return /\.(png|jpe?g|webp|gif|bmp)$/i.test(p);
+}
+
+function Thumb({
+  run,
+  path,
+  label,
+  className = '',
+}: {
+  run: Run;
+  path?: string;
+  label?: string;
+  className?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [path]);
+  if (!path || failed) {
+    return (
+      <div className={`ftg-thumb-empty ${className}`}>
+        <span>{label ?? 'pending'}</span>
+      </div>
+    );
+  }
+  return (
+    <img
+      className={`ftg-img ${className}`}
+      src={artifactUrl(run.id, path, run.updated_at)}
+      alt={label ?? ''}
+      loading="lazy"
+      draggable={false}
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+function ArtifactImages({
+  run,
+  node,
+  max = 4,
+}: {
+  run: Run;
+  node?: RunNode;
+  max?: number;
+}) {
+  const imgs = normalizeArtifacts(node?.artifacts)
+    .map((a) => a.path)
+    .filter(isImagePath)
+    .slice(0, max);
+  if (imgs.length === 0) return <div className="ftg-thumb-empty">pending</div>;
+  if (imgs.length === 1) return <Thumb run={run} path={imgs[0]} label="preview" />;
+  return (
+    <div className="ftg-thumb-grid">
+      {imgs.map((p) => (
+        <Thumb key={p} run={run} path={p} label="map" />
+      ))}
+    </div>
+  );
+}
+
+function firstViewImage(views: RunView[]): string {
+  for (const v of views) {
+    const p = asString(v.generated_path) || asString(v.clay_path);
+    if (p) return p;
+  }
+  return '';
+}
+
+function NodePreview({
+  id,
+  run,
+  node,
+  status,
+}: {
+  id: string;
+  run: Run;
+  node?: RunNode;
+  status: string;
+}) {
+  const views = run.views ?? [];
+  const h = PREVIEW_H[id] ?? 96;
+  let body: ReactNode = null;
+
+  switch (id) {
+    case 'intake': {
+      const prepared =
+        views.some((v) => Boolean(v.clay_path)) ||
+        status === 'done' ||
+        !['pending'].includes(status);
+      body = prepared ? (
+        <div className="ftg-preview-3d nodrag nopan nowheel">
+          <ModelViewer
+            url={artifactUrl(run.id, 'preview/mesh.glb', run.updated_at)}
+            runId={run.id}
+            mode="clay"
+            envIntensity={0.8}
+            resetKey={0}
+            label="Mesh preview"
+            emptyTitle="Mesh preview"
+            emptyHint="Appears after geometry prep"
+            className="ftg-mini-viewer"
+          />
+        </div>
+      ) : (
+        <div className="ftg-thumb-empty">
+          <span>3D mesh preview after geometry prep</span>
+        </div>
+      );
+      break;
+    }
+    case 'art_direction': {
+      const text = asString(run.art_direction).trim();
+      const refs = Array.isArray(run.references) ? run.references.length : 0;
+      body = (
+        <div className="ftg-prompt-wrap">
+          <div className="ftg-prompt">{text ? clip(text, 210) : 'No art direction yet - click to write one'}</div>
+          <div className="ftg-subline">{refs} reference{refs === 1 ? '' : 's'}</div>
+        </div>
+      );
+      break;
+    }
+    case 'geometry_prep':
+      body = (
+        <Thumb
+          run={run}
+          path={views.some((v) => v.clay_path) ? 'view_packets/clay_turnaround.png' : ''}
+          label="clay turnaround"
+        />
+      );
+      break;
+    case 'coverage_plan': {
+      const name = asString(views[0]?.name) || asString(views[0]?.id) || 'front';
+      body = (
+        <Thumb
+          run={run}
+          path={views.length > 0 ? `view_packets/${name}/material_id.png` : ''}
+          label="material ids"
+        />
+      );
+      break;
+    }
+    case 'style_draft':
+      body = (
+        <Thumb
+          run={run}
+          path={asString((run as Record<string, unknown>).style_sheet)}
+          label="design sheet pending"
+        />
+      );
+      break;
+    case 'sequential_views': {
+      const imgs = views
+        .map((v) => asString(v.generated_path) || asString(v.clay_path))
+        .filter(Boolean)
+        .slice(0, 4);
+      body = imgs.length > 0 ? (
+        <div className="ftg-thumb-grid">
+          {imgs.map((p, i) => (
+            <Thumb key={`${p}:${i}`} run={run} path={p} label="view" />
+          ))}
+        </div>
+      ) : (
+        <div className="ftg-thumb-empty"><span>views appear here</span></div>
+      );
+      break;
+    }
+    case 'registration': {
+      let overlay = '';
+      for (const v of views) {
+        const reg = asRecord(v.registration);
+        const ov = asString(reg?.overlay);
+        if (ov) {
+          overlay = ov;
+          break;
+        }
+      }
+      body = (
+        <Thumb
+          run={run}
+          path={overlay || firstViewImage(views)}
+          label="registration overlay"
+        />
+      );
+      break;
+    }
+    case 'albedo_preview': {
+      const ap = asRecord((run as Record<string, unknown>).albedo_preview);
+      body = (
+        <Thumb
+          run={run}
+          path={asString(ap?.map) || asString(ap?.glb)}
+          label="albedo preview pending"
+        />
+      );
+      break;
+    }
+    case 'pbr': {
+      const imgs = normalizeArtifacts(node?.artifacts)
+        .map((a) => a.path)
+        .filter(isImagePath);
+      body = imgs.length > 0 ? (
+        <div className="ftg-thumb-grid">
+          {imgs.slice(0, 4).map((p) => (
+            <Thumb key={p} run={run} path={p} label="pbr map" />
+          ))}
+        </div>
+      ) : (
+        <div className="ftg-thumb-empty"><span>PBR maps pending</span></div>
+      );
+      break;
+    }
+    case 'pbr_acceptance':
+      body = <ArtifactImages run={run} node={node} max={4} />;
+      break;
+    case 'geometry_maps': {
+      const name = asString(views[0]?.name) || asString(views[0]?.id) || 'front';
+      body = (
+        <Thumb
+          run={run}
+          path={
+            normalizeArtifacts(node?.artifacts).map((a) => a.path).filter(isImagePath)[0] ||
+            (views.length > 0 ? `view_packets/${name}/normal.png` : '')
+          }
+          label="geometry maps"
+        />
+      );
+      break;
+    }
+    case 'surface_bake': {
+      const atlas = asRecord(run.atlas);
+      body = (
+        <Thumb
+          run={run}
+          path={asString(atlas?.BaseColor) || asString(atlas?.basecolor)}
+          label="atlas pending"
+        />
+      );
+      break;
+    }
+    case 'coverage_repair': {
+      const cov = asRecord(run.coverage);
+      body = (
+        <Thumb
+          run={run}
+          path={asString(cov?.image) || asString(cov?.heat) || asString(cov?.path)}
+          label="coverage pending"
+        />
+      );
+      break;
+    }
+    case 'package':
+    case 'share':
+      body = (
+        <Thumb
+          run={run}
+          path={status === 'pending' ? '' : 'package/preview.png'}
+          label={id === 'package' ? 'package pending' : 'share preview'}
+        />
+      );
+      break;
+    default:
+      body = <ArtifactImages run={run} node={node} max={4} />;
+  }
+
+  return (
+    <div className="ftg-preview" style={{ height: h }}>
+      {body}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* node                                                                */
 /* ------------------------------------------------------------------ */
 
 interface FtData {
@@ -46,8 +406,8 @@ interface FtData {
   status: string;
   label: string;
   cost: string | null;
-  thumb?: string;
-  runId?: string;
+  run: Run;
+  runNode?: RunNode;
   error?: string;
   provider?: string;
   stale: boolean;
@@ -55,128 +415,112 @@ interface FtData {
   [key: string]: unknown;
 }
 
-const STATUS_RING: Record<string, string> = {
-  pending: '#5c657a',
-  running: '#4c9aff',
-  needs_review: '#f5a524',
-  failed: '#f31260',
-  stale: '#ff7a45',
-  locked: '#a78bfa',
-  done: '#17c964',
+const STATUS_COLOR: Record<string, string> = {
+  pending: '#7d766b',
+  running: '#FFD43B',
+  needs_review: '#FFD43B',
+  failed: '#ff6b5e',
+  stale: '#ff9f43',
+  locked: '#c4b5fd',
+  done: '#e7c65a',
 };
 
-function socketHandle(id: string, kind: 'in' | 'out', position: Position, type: string) {
-  return (
-    <Handle
-      key={`${kind}-${id}`}
-      type={kind === 'in' ? 'target' : 'source'}
-      position={position}
-      id={id}
-      className="ft-handle"
-      style={{ background: socketColor(type), borderColor: '#0b0d13' }}
-      title={`${kind === 'in' ? 'input' : 'output'}: ${id} (${type})`}
-    />
-  );
+function handleStyle(type: string): CSSProperties {
+  return { background: socketColor(type), borderColor: '#141311' };
 }
 
 function FtNode({ data, selected }: NodeProps) {
   const d = data as unknown as FtData;
-  const { def, status, label, cost, thumb, runId, error, provider, stale, selected: sel } = d;
-  const isSel = sel || selected;
-  const ring = STATUS_RING[status] ?? STATUS_RING.pending;
-
-  const inputs = def.inputs;
-  const outputs = def.outputs;
+  const {
+    def,
+    status,
+    label,
+    cost,
+    run,
+    runNode,
+    error,
+    provider,
+    stale,
+    selected: sel,
+  } = d;
+  const isSel = sel || Boolean(selected);
+  const ring = STATUS_COLOR[status] ?? STATUS_COLOR.pending;
+  const pending = status === 'pending';
   const info = nodeInfo(def);
+  const outType = def.outputs[0]?.type ?? 'data';
 
   return (
     <div
-      className={`ft-node st-${status} ${isSel ? 'is-selected' : ''} ${stale ? 'is-stale' : ''}`}
-      style={{ ['--ring' as string]: ring }}
+      className={`ftg-node st-${status} ${isSel ? 'is-selected' : ''} ${pending ? 'is-pending' : ''} ${stale ? 'is-stale' : ''}`}
+      style={{ width: NODE_W, ['--ring' as string]: ring }}
       tabIndex={0}
       aria-label={`${label}: ${info.hint}`}
     >
-      <div className="ft-tip" role="tooltip">
+      <div className="ftg-tip" role="tooltip">
         <strong>{label}</strong>
         <span>{info.hint}</span>
       </div>
-      {/* typed sockets */}
-      {def.dir === 'ltr' ? (
-        <>
-          {inputs.map((s) => socketHandle(s.name, 'in', Position.Left, s.type))}
-          {outputs.map((s) => socketHandle(s.name, 'out', Position.Right, s.type))}
-        </>
-      ) : (
-        <>
-          {inputs.map((s) => socketHandle(s.name, 'in', Position.Right, s.type))}
-          {outputs.map((s) => socketHandle(s.name, 'out', Position.Left, s.type))}
-        </>
-      )}
-      {(def.extraSources ?? []).includes('bottom') &&
-        socketHandle('out-down', 'out', Position.Bottom, outputs[0]?.type ?? 'data')}
-      {(def.extraSources ?? []).includes('right') &&
-        socketHandle('out-r', 'out', Position.Right, outputs[0]?.type ?? 'data')}
-      {(def.extraTargets ?? []).includes('top') &&
-        socketHandle('in-up', 'in', Position.Top, inputs[0]?.type ?? 'data')}
 
-      <div className="ft-node-head">
-        <span className="ft-glyph" aria-hidden="true">
-          {def.glyph}
-        </span>
-        <span className="ft-title">{label}</span>
+      {def.inputs.length > 0 && (
+        <Handle
+          type="target"
+          position={Position.Top}
+          id="in"
+          className="ftg-handle"
+          style={handleStyle(def.inputs[0]?.type ?? 'data')}
+          title={`input: ${def.inputs.map((s) => s.name).join(', ')}`}
+        />
+      )}
+      <Handle
+        type="source"
+        position={Position.Bottom}
+        id="out"
+        className="ftg-handle"
+        style={handleStyle(outType)}
+        title={`output: ${def.outputs.map((s) => s.name).join(', ')}`}
+      />
+      {def.id === 'coverage_repair' && (
+        <Handle
+          type="source"
+          position={Position.Right}
+          id="out-r"
+          className="ftg-handle ftg-handle-side"
+          style={handleStyle(outType)}
+          title="repair views loop"
+        />
+      )}
+      {def.id === 'sequential_views' && (
+        <Handle
+          type="target"
+          position={Position.Right}
+          id="in-r"
+          className="ftg-handle ftg-handle-side"
+          style={handleStyle('views')}
+          title="repair views loop"
+        />
+      )}
+
+      <div className="ftg-head">
+        <span className="ftg-glyph" aria-hidden="true">{def.glyph}</span>
+        <span className="ftg-title">{label}</span>
         <span
-          className={`ft-dot ${status === 'running' ? 'is-live' : ''}`}
+          className={`ftg-dot ${status === 'running' ? 'is-live' : ''}`}
           style={{ background: ring }}
           title={statusLabel(status)}
           aria-label={`status: ${statusLabel(status)}`}
         />
       </div>
 
-      <div className="ft-meta">
-        <span className={`ft-status st-${status}`}>{statusLabel(status)}</span>
-        {provider && <span className="ft-provider">{provider}</span>}
-        {cost && (
-          <span className="ft-cost" title="paid cost for this node">
-            {cost}
-          </span>
-        )}
+      <div className="ftg-meta">
+        <span className={`ftg-status st-${status}`}>{statusLabel(status)}</span>
+        {provider && <span className="ftg-provider">{provider}</span>}
+        {cost && <span className="ftg-cost">{cost}</span>}
       </div>
 
-      {thumb && (
-        <div className="ft-thumb">
-          <img
-            src={artifactUrl(runId, thumb)}
-            alt=""
-            loading="lazy"
-            onError={(e) => {
-              // hide the strip entirely when the artifact is missing
-              const parent = e.currentTarget.parentElement;
-              if (parent) parent.style.display = 'none';
-            }}
-          />
-        </div>
-      )}
+      <NodePreview id={def.id} run={run} node={runNode} status={status} />
 
-      {error && <div className="ft-error">{error}</div>}
-
-      {stale && (
-        <div className="ft-stale-flag" title="Marked stale by an upstream re-run">
-          stale
-        </div>
-      )}
-
-      <div className="ft-ports" aria-hidden="true">
-        {inputs.map((s) => (
-          <span key={`li-${s.name}`} className="ft-port in" style={{ color: socketColor(s.type) }}>
-            {s.name}
-          </span>
-        ))}
-        {outputs.map((s) => (
-          <span key={`lo-${s.name}`} className="ft-port out" style={{ color: socketColor(s.type) }}>
-            {s.name}
-          </span>
-        ))}
-      </div>
+      {error && <div className="ftg-error">{error}</div>}
+      {stale && <div className="ftg-stale-flag">stale</div>}
     </div>
   );
 }
@@ -184,10 +528,10 @@ function FtNode({ data, selected }: NodeProps) {
 const nodeTypes = { ft: FtNode };
 
 /* ------------------------------------------------------------------ */
-/* custom loop edge (coverage repair -> pbr, arcs under the row)       */
+/* feedback loop edge (right side, back up the workflow)               */
 /* ------------------------------------------------------------------ */
 
-function LoopEdge({
+function LoopBackEdge({
   id,
   sourceX,
   sourceY,
@@ -197,42 +541,40 @@ function LoopEdge({
   markerEnd,
   style,
 }: EdgeProps) {
-  const lift = 170;
-  const c1x = sourceX;
-  const c1y = sourceY + lift;
-  const c2x = targetX + 150;
-  const c2y = targetY + lift;
-  const path = `M ${sourceX} ${sourceY} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${targetX} ${targetY}`;
-  const midX = (sourceX + 3 * c1x + 3 * c2x + targetX) / 8;
-  const midY = (sourceY + 3 * c1y + 3 * c2y + targetY) / 8;
-
+  const dx = Math.max(72, Math.abs(targetX - sourceX) * 0.2 + 72);
+  const path = `M ${sourceX} ${sourceY} C ${sourceX + dx} ${sourceY}, ${targetX + dx} ${targetY}, ${targetX} ${targetY}`;
+  const midX = (sourceX + 3 * (sourceX + dx) + 3 * (targetX + dx) + targetX) / 8;
+  const midY = (sourceY + targetY) / 2;
   return (
     <>
       <path
         id={id}
-        className="ft-edge loop"
+        className="ftg-edge loop"
         d={path}
         fill="none"
         markerEnd={markerEnd}
         style={style}
       />
       {label != null && (
-        <EdgeLabelRenderer>
-          <div
-            className="ft-edge-label"
-            style={{
-              transform: `translate(-50%, -50%) translate(${midX}px, ${midY}px)`,
-            }}
-          >
-            {label as string}
-          </div>
-        </EdgeLabelRenderer>
+        <g transform={`translate(${midX + 10}, ${midY})`}>
+          <rect
+            x={-30}
+            y={-8}
+            width={60}
+            height={16}
+            rx={4}
+            className="ftg-edge-label-bg"
+          />
+          <text className="ftg-edge-label" textAnchor="middle" dy="3.5">
+            {String(label)}
+          </text>
+        </g>
       )}
     </>
   );
 }
 
-const edgeTypes = { loop: LoopEdge };
+const edgeTypes = { loopBack: LoopBackEdge };
 
 /* ------------------------------------------------------------------ */
 /* graph body                                                          */
@@ -245,22 +587,29 @@ interface GraphProps {
 }
 
 function Flow({ run, selectedId, onSelect }: GraphProps) {
-  const { fitView } = useReactFlow();
+  const { setCenter } = useReactFlow();
   const built: BuiltGraph = useMemo(() => buildGraph(run), [run]);
   const initRef = useRef(false);
+  const lastRunId = useRef<string | undefined>(undefined);
+
+  const extraIds = useMemo(
+    () => built.extras.map((e) => e.runNode.id),
+    [built.extras],
+  );
+  const layout = useMemo(() => computeLayout(extraIds), [extraIds]);
 
   const nodes: Node[] = useMemo(() => {
+    if (!run) return [];
     const list: Node[] = built.slots.map((slot) => {
+      const pos = layout.pos.get(slot.def.id) ?? { x: 0, y: 0, h: nodeHeight(slot.def.id) };
       const rn = slot.runNode;
-      const artifacts = rn ? normalizeArtifacts(rn.artifacts) : [];
-      const thumbArtifact = artifacts.find((a) => /\.(png|jpe?g|webp|gif)$/i.test(a.path));
       const data: FtData = {
         def: slot.def,
         status: slot.status,
         label: slot.label,
         cost: rn ? fmtCost(rn.cost) : null,
-        thumb: thumbArtifact?.path,
-        runId: run?.id,
+        run,
+        runNode: rn,
         error: rn?.error ? String(rn.error) : undefined,
         provider: rn?.provider ? String(rn.provider) : undefined,
         stale: slot.status === 'stale',
@@ -269,85 +618,115 @@ function Flow({ run, selectedId, onSelect }: GraphProps) {
       return {
         id: slot.def.id,
         type: 'ft',
-        position: { x: slot.def.x, y: slot.def.y },
-        // Explicit dimensions let React Flow's MiniMap render node rects
-        // (it reads them off the user node object, not the measured DOM).
-        width: 240,
-        height: 96 + (thumbArtifact ? 70 : 0) + (rn?.error ? 36 : 0),
+        position: { x: pos.x, y: pos.y },
+        width: NODE_W,
+        height: pos.h,
         draggable: false,
         data: data as unknown as Record<string, unknown>,
       };
     });
-
-    // Backend nodes that did not match a fixed slot still get a card —
-    // appended below the second row, never wired into the pipeline.
     built.extras.forEach((extra, i) => {
-      const extraArtifacts = normalizeArtifacts(extra.runNode.artifacts);
-      const extraThumb = extraArtifacts.find((a) => /\.(png|jpe?g|webp|gif)$/i.test(a.path));
+      const eid = extra.runNode.id;
+      const pos = layout.pos.get(eid) ?? { x: i * (NODE_W + COL_GAP), y: 0, h: 150 };
       const data: FtData = {
         def: {
-          id: extra.runNode.id,
+          id: eid,
           label: extra.label,
           glyph: '⬡',
           hint: 'Extra stage reported by the backend.',
-          inputs: normalizeSockets(extra.runNode.inputs),
-          outputs: normalizeSockets(extra.runNode.outputs),
+          inputs: [{ name: 'in', type: 'data' }],
+          outputs: [{ name: 'out', type: 'data' }],
           keywords: [],
           x: 0,
-          y: 640,
+          y: 0,
           dir: 'ltr',
         },
         status: extra.status,
         label: extra.label,
         cost: fmtCost(extra.runNode.cost),
-        thumb: extraThumb?.path,
-        runId: run?.id,
+        run,
+        runNode: extra.runNode,
         error: extra.runNode.error ? String(extra.runNode.error) : undefined,
-        provider: extra.runNode.provider
-          ? String(extra.runNode.provider)
-          : undefined,
+        provider: extra.runNode.provider ? String(extra.runNode.provider) : undefined,
         stale: extra.status === 'stale',
-        selected: extra.runNode.id === selectedId,
+        selected: eid === selectedId,
       };
       list.push({
-        id: extra.runNode.id,
+        id: eid,
         type: 'ft',
-        position: { x: i * 280, y: 640 },
-        width: 240,
-        height: 96 + (extraThumb ? 70 : 0) + (extra.runNode.error ? 36 : 0),
+        position: { x: pos.x, y: pos.y },
+        width: NODE_W,
+        height: pos.h,
         draggable: false,
         data: data as unknown as Record<string, unknown>,
       });
     });
-
     return list;
-  }, [built, selectedId, run?.id]);
+  }, [built, layout, run, selectedId]);
 
   const edges: Edge[] = useMemo(() => {
     const statusById = new Map<string, string>();
     for (const slot of built.slots) statusById.set(slot.def.id, slot.status);
-    for (const extra of built.extras)
-      statusById.set(extra.runNode.id, extra.status);
-
+    for (const extra of built.extras) statusById.set(extra.runNode.id, extra.status);
     const defById = new Map(PIPELINE.map((d) => [d.id, d]));
 
-    return buildEdges().map((spec) => {
-      const srcDef = defById.get(spec.source);
-      const color = socketColor(srcDef?.outputs[0]?.type ?? 'data');
+    return buildVerticalEdges().map((spec) => {
       const targetStatus = statusById.get(spec.target) ?? 'pending';
+      const sourceStatus = statusById.get(spec.source) ?? 'pending';
+      const srcDef = defById.get(spec.source);
+      const baseColor = socketColor(srcDef?.outputs[0]?.type ?? 'data');
+      const pending = targetStatus === 'pending' || sourceStatus === 'pending';
+      let stroke = '#c9b36a';
+      let opacity = 0.6;
+      let strokeWidth = 1.6;
+      let animated = false;
+      let dash: string | undefined;
+      if (pending) {
+        stroke = '#5e584f';
+        opacity = 0.28;
+        strokeWidth = 1.3;
+      } else if (targetStatus === 'running') {
+        stroke = '#FFD43B';
+        opacity = 0.95;
+        strokeWidth = 2.2;
+        animated = true;
+      } else if (targetStatus === 'failed') {
+        stroke = '#ff6b5e';
+        opacity = 0.75;
+      } else if (targetStatus === 'stale') {
+        stroke = '#ff9f43';
+        opacity = 0.7;
+        dash = '6 5';
+      } else if (targetStatus === 'needs_review') {
+        stroke = '#F5C518';
+        opacity = 0.82;
+      } else if (!pending) {
+        stroke = baseColor === socketColor('data') ? '#c9b36a' : '#d8c27a';
+        opacity = 0.55;
+      }
+      if (spec.type === 'loopBack') {
+        dash = '5 5';
+        if (pending) opacity = 0.18;
+      }
       const edge: Edge = {
         id: spec.id,
         source: spec.source,
         target: spec.target,
         sourceHandle: spec.sourceHandle,
         targetHandle: spec.targetHandle,
-        type: spec.type === 'loop' ? 'loop' : 'smoothstep',
-        animated: targetStatus === 'running',
+        type: spec.type === 'loopBack' ? 'loopBack' : 'smoothstep',
+        animated,
         style: {
-          stroke: color,
-          strokeWidth: 1.6,
-          opacity: spec.type === 'loop' ? 0.85 : 0.6,
-          strokeDasharray: spec.type === 'loop' ? '6 5' : undefined,
+          stroke,
+          strokeWidth,
+          opacity,
+          strokeDasharray: dash,
+        },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: stroke,
+          width: 13,
+          height: 13,
         },
       };
       if (spec.label) edge.label = spec.label;
@@ -355,32 +734,52 @@ function Flow({ run, selectedId, onSelect }: GraphProps) {
     });
   }, [built]);
 
-  const focus = useMemo(() => focusNodeId(built), [built]);
+  const focus = useMemo(() => {
+    const f = focusNodeId(built);
+    const allDone = built.slots.length > 0 && built.slots.every((s) => s.status === 'done');
+    if (allDone) return 'share';
+    return f ?? 'intake';
+  }, [built]);
+
+  const centerOn = useCallback(
+    (nodeId: string, zoom = 0.72) => {
+      const pos = layout.pos.get(nodeId);
+      if (!pos) return;
+      try {
+        setCenter(pos.x + NODE_W / 2, pos.y + Math.min(pos.h, 220) / 2, {
+          zoom,
+          duration: 0,
+        });
+      } catch {
+        /* ignore */
+      }
+    },
+    [layout, setCenter],
+  );
 
   const onInit = useCallback(() => {
     if (initRef.current) return;
     initRef.current = true;
-    // Focus an unfinished stage when there is one; otherwise show the whole DAG.
-    const focusStatus = focus
-      ? built.slots.find((s) => s.def.id === focus)?.status
-      : undefined;
-    const target = focus && focusStatus !== 'done' ? [{ id: focus }] : undefined;
-    try {
-      fitView({
-        nodes: target,
-        padding: target ? 0.5 : 0.16,
-        maxZoom: target ? 1 : 0.85,
-        duration: 0,
-      });
-    } catch {
-      /* ignore */
-    }
-  }, [fitView, focus]);
+    // Focus the active / next stage; the full workflow is reachable by panning.
+    centerOn(focus, 0.78);
+  }, [centerOn, focus]);
 
-  // Re-focus when the run changes entirely (new run id).
   useEffect(() => {
-    initRef.current = false;
-  }, [run?.id]);
+    if (!run?.id) return;
+    if (lastRunId.current !== run.id) {
+      lastRunId.current = run.id;
+      initRef.current = false;
+      const t = window.setTimeout(() => {
+        if (!initRef.current) {
+          initRef.current = true;
+          centerOn(focus, 0.78);
+        }
+      }, 120);
+      return () => window.clearTimeout(t);
+    }
+  }, [run?.id, focus, centerOn]);
+
+  if (!run) return null;
 
   return (
     <ReactFlow
@@ -396,32 +795,22 @@ function Flow({ run, selectedId, onSelect }: GraphProps) {
       elementsSelectable
       deleteKeyCode={null}
       proOptions={{ hideAttribution: false }}
-      minZoom={0.15}
-      maxZoom={1.6}
+      minZoom={0.12}
+      maxZoom={1.45}
       fitView={false}
+      onlyRenderVisibleElements
       aria-label="Run pipeline graph"
+      className="ftg-flow"
     >
-      <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#1e2433" />
-      <Controls showInteractive={false} position="bottom-right" />
-      <MiniMap
-        pannable
-        zoomable
-        position="bottom-left"
-        maskColor="rgba(8, 10, 16, 0.75)"
-        bgColor="#0d1017"
-        nodeColor={(n) => {
-          const status = (n.data as unknown as FtData)?.status ?? 'pending';
-          return STATUS_RING[status] ?? STATUS_RING.pending;
-        }}
-        nodeStrokeWidth={2}
-      />
+      <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#3a352d" />
+      <Controls showInteractive={false} position="bottom-left" />
     </ReactFlow>
   );
 }
 
 export default function RunGraph(props: GraphProps) {
   return (
-    <div className="run-graph">
+    <div className="run-graph ftg-graph">
       <ReactFlowProvider>
         <Flow {...props} />
       </ReactFlowProvider>

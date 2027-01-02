@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { HashRouter, NavLink, Route, Routes } from 'react-router-dom';
+import { HashRouter, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import Dashboard from './pages/Dashboard';
 import Workbench from './pages/Workbench';
 import WebQueue from './pages/WebQueue';
@@ -26,20 +26,12 @@ function HealthDot() {
   );
 }
 
-export default function App() {
-  const loadMeta = useStore((s) => s.loadMeta);
-  const loadRuns = useStore((s) => s.loadRuns);
-
-  useEffect(() => {
-    void loadMeta();
-    void loadRuns();
-    const t = window.setInterval(() => void loadMeta(), 30000);
-    return () => window.clearInterval(t);
-  }, [loadMeta, loadRuns]);
-
+function Shell() {
+  const location = useLocation();
+  const isWorkbench = location.pathname.startsWith('/run/');
   return (
-    <HashRouter>
-      <div className="app-shell">
+    <div className={`app-shell ${isWorkbench ? 'is-workbench-route' : ''}`}>
+      {!isWorkbench && (
         <header className="topbar">
           <NavLink to="/" className="brand" aria-label="FastTexture home">
             <span className="brand-mark" aria-hidden="true">◆</span>
@@ -51,7 +43,7 @@ export default function App() {
 
           <nav className="main-nav" aria-label="Primary">
             <NavLink to="/" end className={({ isActive }) => (isActive ? 'is-active' : '')}>
-              <span aria-hidden="true">▤</span> Runs
+              <span aria-hidden="true">▦</span> Runs
             </NavLink>
             <NavLink to="/queue" className={({ isActive }) => (isActive ? 'is-active' : '')}>
               <span aria-hidden="true">◫</span> Web Queue
@@ -65,30 +57,48 @@ export default function App() {
             <HealthDot />
           </div>
         </header>
+      )}
 
-        <main className="app-main">
-          <Routes>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/run/:id" element={<Workbench />} />
-            <Route path="/queue" element={<WebQueue />} />
-            <Route path="/settings" element={<Settings />} />
-            <Route
-              path="*"
-              element={
-                <div className="page">
-                  <div className="empty-state">
-                    <div className="empty-icon" aria-hidden="true">◇</div>
-                    <p className="empty-title">Page not found</p>
-                    <a className="btn btn-secondary" href="#/">Back to runs</a>
-                  </div>
+      <main className="app-main">
+        <Routes>
+          <Route path="/" element={<Dashboard />} />
+          <Route path="/run/:id" element={<Workbench />} />
+          <Route path="/queue" element={<WebQueue />} />
+          <Route path="/settings" element={<Settings />} />
+          <Route
+            path="*"
+            element={
+              <div className="page">
+                <div className="empty-state">
+                  <div className="empty-icon" aria-hidden="true">◇</div>
+                  <p className="empty-title">Page not found</p>
+                  <a className="btn btn-secondary" href="#/">Back to runs</a>
                 </div>
-              }
-            />
-          </Routes>
-        </main>
+              </div>
+            }
+          />
+        </Routes>
+      </main>
 
-        <Toasts />
-      </div>
+      <Toasts />
+    </div>
+  );
+}
+
+export default function App() {
+  const loadMeta = useStore((s) => s.loadMeta);
+  const loadRuns = useStore((s) => s.loadRuns);
+
+  useEffect(() => {
+    void loadMeta();
+    void loadRuns();
+    const t = window.setInterval(() => void loadMeta(), 30000);
+    return () => window.clearInterval(t);
+  }, [loadMeta, loadRuns]);
+
+  return (
+    <HashRouter>
+      <Shell />
     </HashRouter>
   );
 }

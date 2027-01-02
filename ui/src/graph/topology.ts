@@ -222,6 +222,25 @@ export const PIPELINE: NodeDef[] = [
   },
 ];
 
+/**
+ * Vertical pipeline layout (top → bottom, parallel stages side by side).
+ * Every level is one row; nodes inside a row are laid out horizontally.
+ */
+export const VERTICAL_ROWS: string[][] = [
+  ['intake'],
+  ['art_direction', 'geometry_prep'],
+  ['style_draft', 'coverage_plan'],
+  ['sequential_views'],
+  ['registration'],
+  ['albedo_preview'],
+  ['pbr', 'geometry_maps'],
+  ['pbr_acceptance'],
+  ['surface_bake'],
+  ['coverage_repair'],
+  ['package'],
+  ['share'],
+];
+
 export interface EdgeSpec {
   id: string;
   source: string;
@@ -231,6 +250,51 @@ export interface EdgeSpec {
   type: string;
   label?: string;
   loop?: boolean;
+}
+
+/**
+ * Vertical dependency links: top/bottom handles for the main flow, plus a
+ * right-side loop-back edge for coverage repair → sequential views.
+ */
+export function buildVerticalEdges(): EdgeSpec[] {
+  const links: Array<[string, string, Partial<EdgeSpec>?]> = [
+    ['intake', 'art_direction'],
+    ['intake', 'geometry_prep'],
+    ['art_direction', 'style_draft'],
+    ['geometry_prep', 'coverage_plan'],
+    ['geometry_prep', 'style_draft'],
+    ['style_draft', 'sequential_views'],
+    ['coverage_plan', 'sequential_views'],
+    ['sequential_views', 'registration'],
+    ['registration', 'albedo_preview'],
+    ['albedo_preview', 'pbr'],
+    ['pbr', 'pbr_acceptance'],
+    ['geometry_prep', 'geometry_maps'],
+    ['pbr_acceptance', 'surface_bake'],
+    ['geometry_maps', 'surface_bake'],
+    ['surface_bake', 'coverage_repair'],
+    ['coverage_repair', 'package'],
+    ['package', 'share'],
+  ];
+  const edges: EdgeSpec[] = links.map(([source, target]) => ({
+    id: `${source}->${target}`,
+    source,
+    target,
+    sourceHandle: 'out',
+    targetHandle: 'in',
+    type: 'smoothstep',
+  }));
+  edges.push({
+    id: 'coverage_repair->sequential_views(loop)',
+    source: 'coverage_repair',
+    target: 'sequential_views',
+    sourceHandle: 'out-r',
+    targetHandle: 'in-r',
+    type: 'loopBack',
+    label: 'repair views',
+    loop: true,
+  });
+  return edges;
 }
 
 /**
@@ -432,14 +496,14 @@ export const NODE_INFO: Record<string, { hint: string; detail: string }> = {
       'Estimates what fraction of the surface each camera sees. After baking, gaps are reported here and can trigger repair views. Informational until Coverage Repair.',
   },
   style_draft: {
-    hint: 'Generates a look-reference sheet (palette, materials, wear).',
+    hint: 'Generates the 2x2 design anchor sheet(s) and canonical palette.',
     detail:
-      'One look sheet defining palette, materials and wear — not final textures. It is attached to every view prompt only as a visual reference so the separate views stay consistent. Check it first; the full view set is generated next.',
+      'Large 2x2 orthographic design sheets (front/right/back/left plus top/bottom when needed) define the canonical design once. The panels are registered to clay and projected into a shared albedo seed; a palette is extracted for gentle view anchoring.',
   },
   sequential_views: {
-    hint: 'Generates every view from its clay guide + look sheet; retry any one.',
+    hint: 'Generates every view with shared-albedo + curvature conditioning.',
     detail:
-      'Each view is generated from its clay render, the look sheet and the best overlapping accepted view. Next generates the whole set in one action. Use Retry on any view to regenerate just that one, or Reject to exclude it from baking.',
+      'Views are generated anchors-first in 3D visibility overlap order. Each prompt receives the clay guide, matching design panel, current shared-albedo render from that camera (preserve painted areas) and a procedural curvature/cavity wear guide. Accepted views project back stickily with an overlap-conflict check.',
   },
   registration: {
     hint: 'Checks each generated view against its clay silhouette (IoU).',

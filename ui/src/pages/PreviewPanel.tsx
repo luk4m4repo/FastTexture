@@ -25,7 +25,7 @@ import {
 /* coverage                                                            */
 /* ------------------------------------------------------------------ */
 
-function CoveragePanel({ run }: { run: Run }) {
+export function CoveragePanel({ run }: { run: Run }) {
   const coverage = run.coverage;
 
   if (coverage == null || coverage === '') {
@@ -169,7 +169,7 @@ function CoveragePanel({ run }: { run: Run }) {
 /* views tab (contact sheet)                                           */
 /* ------------------------------------------------------------------ */
 
-function ViewsTab({ run }: { run: Run }) {
+export function ViewsTab({ run }: { run: Run }) {
   const runAction = useStore((s) => s.runAction);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const views = run.views ?? [];
@@ -307,7 +307,7 @@ function ViewsTab({ run }: { run: Run }) {
 /* atlas + map inspector                                               */
 /* ------------------------------------------------------------------ */
 
-function AtlasTab({ run }: { run: Run }) {
+export function AtlasTab({ run }: { run: Run }) {
   const selectedMap = useStore((s) => s.selectedMap);
   const selectMap = useStore((s) => s.selectMap);
   const entries = atlasEntries(run.atlas);
@@ -420,7 +420,7 @@ function glbChoices(run: Run): GlbChoice[] {
   return out;
 }
 
-function CompareTab({ run }: { run: Run }) {
+export function CompareTab({ run }: { run: Run }) {
   const focusVersion = useStore((s) => s.focusVersion);
   const setFocusVersion = useStore((s) => s.setFocusVersion);
   const choices = useMemo(() => glbChoices(run), [run]);
@@ -802,7 +802,7 @@ function ModelTab({ run }: { run: Run }) {
 /* logs + provenance tab                                               */
 /* ------------------------------------------------------------------ */
 
-function LogsTab({ run }: { run: Run }) {
+export function LogsTab({ run }: { run: Run }) {
   const liveEvents = useStore((s) => s.liveEvents);
   const nodes = run.nodes ?? [];
   const total = nodes.reduce((sum, n) => {

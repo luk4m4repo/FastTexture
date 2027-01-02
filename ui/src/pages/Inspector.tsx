@@ -693,9 +693,11 @@ function PbrReviewPanel({ run }: { run: Run }) {
 
 interface Props {
   run: Run;
+  /** Render inside the floating Parameters panel (no own header chrome). */
+  embedded?: boolean;
 }
 
-export default function Inspector({ run }: Props) {
+export default function Inspector({ run, embedded = false }: Props) {
   const selectedNodeId = useStore((s) => s.selectedNodeId);
   const selectedViewId = useStore((s) => s.selectedViewId);
   const selectNode = useStore((s) => s.selectNode);
@@ -811,19 +813,21 @@ export default function Inspector({ run }: Props) {
   const showArt = !hasSelection || selectedNodeId === 'art_direction';
 
   return (
-    <div className="inspector" aria-label="Run inspector">
-      {hasSelection ? (
-        <div className="insp-node-bar">
-          <ActionButton size="sm" variant="ghost" onClick={() => selectNode(null)}>
-            ← Run controls
-          </ActionButton>
-          <span className="muted">Stage options only</span>
-        </div>
-      ) : (
-        <div className="insp-cat">
-          <h3>General</h3>
-          <span>Run-wide controls. Click a stage node in the graph to see its options.</span>
-        </div>
+    <div className={`inspector ${embedded ? 'is-embedded' : ''}`} aria-label="Run inspector">
+      {!embedded && (
+        hasSelection ? (
+          <div className="insp-node-bar">
+            <ActionButton size="sm" variant="ghost" onClick={() => selectNode(null)}>
+              ← Run controls
+            </ActionButton>
+            <span className="muted">Stage options only</span>
+          </div>
+        ) : (
+          <div className="insp-cat">
+            <h3>General</h3>
+            <span>Run-wide controls. Click a stage node in the graph to see its options.</span>
+          </div>
+        )
       )}
 
       {/* ---- primary action (general) ------------------------------ */}
