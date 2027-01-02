@@ -82,6 +82,8 @@ export function totalCost(run: Run | null | undefined): number | null {
 export function nextStepLabel(run: Run | null | undefined): string {
   if (!run) return 'Next';
   const state = String(run.status ?? '').toLowerCase();
+  const stale = Array.isArray(run.stale_nodes) ? (run.stale_nodes as unknown[]).map(String) : [];
+  if (stale.includes('style_draft')) return 'Next — Regenerate look sheet';
   const views = run.views ?? [];
   const pending = views.filter((v) =>
     ['pending', 'stale', 'failed', 'generating'].includes(String(v.status ?? '').toLowerCase()),

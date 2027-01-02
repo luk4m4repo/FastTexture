@@ -74,6 +74,9 @@ class RunStore:
             # Forward/backward compat: accept same major, reject newer.
             if doc.schema_version > 1:
                 raise FastTextureError(f"run schema {doc.schema_version} is newer than supported")
+        # Always derive the hint from the current run state/staleness so older
+        # run.json files cannot show an outdated Next prompt after an upgrade.
+        doc.next_action = derive_next_action(doc)
         return doc
 
     def save(self, doc: RunDoc, *, emit: bool = True) -> None:
@@ -280,6 +283,12 @@ class RunStore:
 # --------------------------------------------------------------------------- #
 def derive_next_action(doc: RunDoc) -> str:
     s = doc.state
+    if "style_draft" in doc.stale_nodes:
+        if doc.settings.provider == "web_manual":
+            return ("Style look sheet is stale (art direction/provider changed) — "
+                    "regenerate the manual web job, then import-web.")
+        return ("Style look sheet is stale (art direction/provider changed) — "
+                "Next regenerates the style look sheet (1 image).")
     if s == RunState.INTAKE:
         return "Run `fasttexture next` to validate the mesh and build clay views (free)."
     if s == RunState.PREPARE:

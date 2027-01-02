@@ -309,6 +309,12 @@ class RunController:
     # ------------------------------------------------------------------ #
     def _next(self, doc: RunDoc) -> str:
         st = doc.state
+        # Self-heal runs left with a stale style look sheet (e.g. art direction
+        # changed before this invalidation existed): Next must regenerate the
+        # style sheet, never skip to views with the outdated look reference.
+        if "style_draft" in doc.stale_nodes:
+            self._invalidate_from_style(doc, "style look sheet marked stale")
+            st = doc.state
         if st == RunState.INTAKE:
             self._check_intake(doc)
             doc.state = RunState.PREPARE
@@ -920,15 +926,65 @@ class RunController:
         return msg
 
     # ---- settings / art direction ---------------------------------------- #
+    def _has_style_outputs(self, doc: RunDoc) -> bool:
+        return bool(
+            doc.style_sheet
+            or any(v.generated or v.registration or v.pbr for v in doc.views)
+            or doc.bakes
+            or doc.coverage
+            or doc.share
+        )
+
+    def _invalidate_from_style(self, doc: RunDoc, reason: str) -> list[str]:
+        """Reset the run to the style-sheet step after a prompt/provider change.
+
+        The style look sheet and everything generated from it (views,
+        registration, PBR, current coverage/share) no longer match the new
+        input, so Next must regenerate the style sheet first — never skip
+        straight to view generation with the old look reference.
+        """
+        from ..core.state_machine import NODE_IDS
+
+        start = NODE_IDS.index("style_draft")
+        invalidated = list(NODE_IDS[start:])
+        doc.style_sheet = None
+        doc.style_approved = False
+        now = _now()
+        for v in doc.views:
+            v.generated = None
+            v.registration = None
+            v.pbr = None
+            v.status = ViewStatus.PENDING
+            v.error = None
+            v.note = reason
+            v.job_key = None
+            v.provider = None
+            v.locked = False
+            v.updated_at = now
+        doc.latest_bake = None
+        doc.latest_preview_glb = None
+        doc.coverage = None
+        doc.share = None
+        doc.stale_nodes = []
+        doc.state = RunState.STYLE_DRAFT
+        self.store.log(
+            doc,
+            f"{reason} — style look sheet invalidated; regenerate it before views "
+            f"({len(doc.views)} view(s) reset to pending)",
+        )
+        return invalidated
+
     def put_art_direction(self, text: str) -> dict[str, Any]:
         doc = self.store.load()
-        (self.dir / doc.art_direction_path).write_text(text, encoding="utf-8")
-        stale: list[str] = []
-        has_outputs = doc.style_sheet or any(v.generated for v in doc.views)
-        if has_outputs:
-            stale = self.store.mark_stale(doc, ["style_draft"])
+        art_path = self.dir / doc.art_direction_path
+        old_text = art_path.read_text(encoding="utf-8") if art_path.exists() else ""
+        art_path.write_text(text, encoding="utf-8")
+        invalidated: list[str] = []
+        if text != old_text and self._has_style_outputs(doc):
+            invalidated = self._invalidate_from_style(doc, "art direction changed")
         self._finalize(doc)
-        return {"stale_nodes": stale, "next_action": doc.next_action}
+        return {"stale_nodes": invalidated, "state": doc.state.value,
+                "next_action": doc.next_action}
 
     def update_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         doc = self.store.load()
@@ -939,8 +995,8 @@ class RunController:
             if new != doc.settings.provider:
                 doc.settings.provider = new
                 changed.append("provider")
-                if doc.style_sheet or any(v.generated for v in doc.views):
-                    stale = self.store.mark_stale(doc, ["style_draft"])
+                if self._has_style_outputs(doc):
+                    stale = self._invalidate_from_style(doc, "image provider changed")
         if "view_names" in payload and payload["view_names"] is not None:
             from ..geometry.cameras import normalize_views, resolve_views
 
