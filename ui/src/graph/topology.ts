@@ -1,5 +1,5 @@
 // Controlled pipeline topology for the FastTexture run graph.
-// Exactly the 13 fixed stages; no arbitrary/code nodes are ever created.
+// Fixed stages only; no arbitrary/code nodes are ever created.
 // Run nodes from the backend are matched onto these slots by id/label/type.
 
 import type { Run, RunNode, SocketRef } from '../types';
@@ -122,11 +122,24 @@ export const PIPELINE: NodeDef[] = [
     extraSources: ['bottom'],
   },
   {
+    id: 'albedo_preview',
+    label: 'Albedo Preview',
+    glyph: '◐',
+    hint: 'BaseColor-only bake preview on the 3D mesh before PBR maps.',
+    inputs: [{ name: 'registration', type: 'registration' }],
+    outputs: [{ name: 'albedo', type: 'albedo' }],
+    keywords: ['albedo', 'preview', 'basecolor', 'color', 'looks', 'review'],
+    x: COL_W * 7,
+    y: ROW1_Y,
+    dir: 'ltr',
+    extraSources: ['bottom'],
+  },
+  {
     id: 'pbr',
     label: 'PBR',
     glyph: '◆',
     hint: 'BaseColor / Roughness / Metallic / Normal / AO.',
-    inputs: [{ name: 'registration', type: 'registration' }],
+    inputs: [{ name: 'albedo', type: 'albedo' }],
     outputs: [{ name: 'glb', type: 'glb' }],
     keywords: ['pbr', 'materials', 'textures', 'mapsGen'],
     x: COL_W * 7,
@@ -232,8 +245,8 @@ export function buildEdges(): EdgeSpec[] {
     const src = PIPELINE[i];
     const tgt = PIPELINE[i + 1];
 
-    // registration -> pbr travels vertically between the two rows.
-    if (src.id === 'registration' && tgt.id === 'pbr') {
+    // albedo_preview -> pbr travels vertically between the two rows.
+    if (src.id === 'albedo_preview' && tgt.id === 'pbr') {
       edges.push({
         id: `${src.id}->${tgt.id}`,
         source: src.id,
@@ -432,6 +445,11 @@ export const NODE_INFO: Record<string, { hint: string; detail: string }> = {
     hint: 'Checks each generated view against its clay silhouette (IoU).',
     detail:
       'For every view the generated silhouette is normalized and compared with the clay guide mask. Overlap (IoU) decides accepted / review / rejected; the overlay image shows the comparison. This is a geometric sanity check before PBR, not a texture.',
+  },
+  albedo_preview: {
+    hint: 'BaseColor-only bake preview on the 3D mesh before PBR maps.',
+    detail:
+      'Bakes the accepted views into a BaseColor-only atlas and loads it on the 3D model (preview/albedo.glb, neutral matte material). Inspect the colouring, motifs and seams here — no PBR maps are generated yet. If the colour texturing is not right, Retry/Reject views (or edit art direction) and Next rebuilds this preview for free. When satisfied, Next computes PBR maps.',
   },
   pbr: {
     hint: 'Derives BaseColor / Roughness / Metallic / Normal / AO per view.',

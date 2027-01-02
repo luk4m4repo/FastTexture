@@ -100,6 +100,37 @@ def test_silhouette_lock_snaps_generated_to_clay_mask(tmp_path: Path):
     assert float((inside != outside[0]).any(axis=1).mean()) > 0.9
 
 
+def test_soft_shadow_gradient_background_does_not_become_foreground(tmp_path: Path):
+    """AI renders add a soft contact shadow/vignette: only the object silhouette
+    should be extracted (regression: front view was rejected with a huge blob)."""
+    from fasttexture.pipeline.registration import extract_silhouette, register_view
+
+    size = 256
+    yy, xx = np.mgrid[0:size, 0:size]
+    cx = cy = size // 2
+    r = size * 0.22
+    dist = np.hypot(xx - cx, yy - cy)
+    # background 24 with a soft darker shadow halo around the object (down to ~15)
+    shadow = 9.0 * np.exp(-(dist ** 2) / (2 * (size * 0.22) ** 2))
+    bg = np.clip(24.0 - shadow[..., None], 0, 255)
+    img = np.repeat(bg.astype(np.uint8), 1, axis=2)
+    img = np.repeat(img, 3, axis=2).copy()
+    true_mask = dist <= r
+    img[true_mask] = (210, 210, 208)
+    mask = extract_silhouette(img, 30.0)
+    inter = np.logical_and(mask, true_mask).sum()
+    union = np.logical_or(mask, true_mask).sum()
+    assert inter / union > 0.9, f"shadow leaked into silhouette (IoU {inter / union:.3f})"
+
+    gen = tmp_path / "gen.png"
+    clay = tmp_path / "clay.png"
+    Image.fromarray(img).save(gen)
+    Image.fromarray((true_mask.astype(np.uint8)) * 255).save(clay)
+    reg = register_view(gen, clay, view_name="front")
+    assert reg.decision == "accept", reg.reason
+    assert reg.iou > 0.9
+
+
 def test_dark_interior_is_not_treated_as_background(tmp_path: Path):
     """Dark object pixels close to the background colour must stay foreground."""
     from fasttexture.pipeline.registration import extract_silhouette

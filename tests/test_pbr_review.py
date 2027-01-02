@@ -44,15 +44,15 @@ def test_cloud_pbr_requires_acceptance_before_bake(workspace: Path,
     ctrl = RunController(run_id)
     for _ in range(30):
         doc = ctrl.load()
-        if doc.state in {RunState.PBR, RunState.PBR_REVIEW, RunState.BAKE}:
+        if doc.state == RunState.ALBEDO_REVIEW:
             break
         ctrl.action("next")
     doc = ctrl.load()
-    assert doc.state == RunState.PBR
+    assert doc.state == RunState.ALBEDO_REVIEW
     doc.settings.pbr_provider = PBRProviderName.FAL
     ctrl.store.save(doc, emit=False)
 
-    res = ctrl.action("next")
+    res = ctrl.action("next")   # approve albedo preview -> compute PBR maps
     doc = ctrl.load()
     assert doc.state == RunState.PBR_REVIEW, res
     acc = [v for v in doc.views if v.status.value == "accepted"]
@@ -81,13 +81,13 @@ def test_reject_pbr_falls_back_to_derived(workspace: Path,
     ctrl = RunController(run_id)
     for _ in range(30):
         doc = ctrl.load()
-        if doc.state in {RunState.PBR, RunState.PBR_REVIEW, RunState.BAKE}:
+        if doc.state == RunState.ALBEDO_REVIEW:
             break
         ctrl.action("next")
     doc = ctrl.load()
     doc.settings.pbr_provider = PBRProviderName.FAL
     ctrl.store.save(doc, emit=False)
-    ctrl.action("next")  # compute cloud PBR -> PBR_REVIEW
+    ctrl.action("next")  # approve albedo preview -> compute cloud PBR -> PBR_REVIEW
     doc = ctrl.load()
     target = next(v for v in doc.views if v.status.value == "accepted")
     ctrl.action("reject_pbr", view=target.name)

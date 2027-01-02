@@ -122,8 +122,14 @@ class _ViewSources:
         return xg, yg
 
 
-def run_bake(store, doc: RunDoc) -> BakeVersion:
-    """Bake the current accepted views into a new atlas version (free)."""
+def run_bake(store, doc: RunDoc, *, albedo_only: bool = False) -> BakeVersion:
+    """Bake the current accepted views into final maps (free).
+
+    With ``albedo_only=True`` only the BaseColor atlas is produced under
+    ``preview/albedo/`` (version 0, not appended to the bake history) so the
+    operator can review the colour/texturing on the 3D mesh before any PBR
+    map generation or final bake.
+    """
     run_root = store.dir
     settings = doc.settings.bake
     rm = settings.remap
@@ -283,108 +289,114 @@ def run_bake(store, doc: RunDoc) -> BakeVersion:
     # data channels: robust weighted means
     # ------------------------------------------------------------------ #
     data: dict[str, np.ndarray] = {}
-    for channel in ("roughness", "metallic", "height", "ao"):
-        if channel == "height" and not settings.include_height:
-            continue
-        stack, wstack = [], []
-        for vi, src in enumerate(views_src):
-            arr = src.channels.get(channel)
-            if arr is None:
+    normal_tex: np.ndarray | None = None
+    if not albedo_only:
+        for channel in ("roughness", "metallic", "height", "ao"):
+            if channel == "height" and not settings.include_height:
                 continue
-            cam = _camera_for(accepted[vi], cams)
-            x, y, _d = project(P, cam, clay_res)
-            cx, cy = src.channel_coords(channel, x, y)
-            wstack.append(weights2[vi])
-            stack.append(sample_bilinear(arr, cx, cy))
-        if channel == "ao":
-            ao_geo = _geometry_ao(run_root, mesh, face, bc)
-            # Geometry AO from sparse raycasts is unreliable on dense meshes
-            # (can be near-black); only use it when it looks sane, otherwise
-            # fall back to the per-view AO channels / neutral fill.
-            if ao_geo is not None and float(ao_geo.mean()) >= 0.5:
-                data["ao"] = ao_geo
-                continue
-        if not stack:
+            stack, wstack = [], []
+            for vi, src in enumerate(views_src):
+                arr = src.channels.get(channel)
+                if arr is None:
+                    continue
+                cam = _camera_for(accepted[vi], cams)
+                x, y, _d = project(P, cam, clay_res)
+                cx, cy = src.channel_coords(channel, x, y)
+                wstack.append(weights2[vi])
+                stack.append(sample_bilinear(arr, cx, cy))
             if channel == "ao":
-                data["ao"] = np.full(T, NEUTRAL["ao"], np.float32)
-            continue
-        w = np.stack(wstack)
-        s = np.stack(stack)
-        sw = w.sum(axis=0)
-        data[channel] = np.where(sw > 0, (w * s).sum(axis=0) / np.maximum(sw, 1e-9),
-                                 float(NEUTRAL[channel]))
-
-    # User value remaps (applied to the final maps)
-    if "roughness" in data:
-        data["roughness"] = np.clip(
-            rm.roughness_min + (rm.roughness_max - rm.roughness_min) * np.clip(data["roughness"], 0, 1),
-            0, 1).astype(np.float32)
-    if "metallic" in data:
-        data["metallic"] = np.clip(
-            rm.metallic_min + (rm.metallic_max - rm.metallic_min) * np.clip(data["metallic"], 0, 1),
-            0, 1).astype(np.float32)
-    if "ao" in data and rm.ao_strength != 1.0:
-        data["ao"] = np.clip(1.0 - rm.ao_strength * (1.0 - np.clip(data["ao"], 0, 1)),
-                             0, 1).astype(np.float32)
-
-    # ------------------------------------------------------------------ #
-    # normal → tangent space, renormalized
-    # ------------------------------------------------------------------ #
-    nworld = np.zeros((T, 3), np.float32)
-    nsum = np.zeros(T, np.float32)
-    for vi, rec in enumerate(accepted):
-        src = views_src[vi]
-        w = weights2[vi]
-        sel = w > 0
-        if not sel.any():
-            continue
-        cam = _camera_for(rec, cams)
-        right, up, forward, _c, _h = camera_frame(cam)
-        x, y, _d = project(P, cam, clay_res)
-        nv_pbr = src.channels.get("normal")
-        if isinstance(nv_pbr, np.ndarray) and nv_pbr.ndim == 3:
-            # PBR normal map (derived guide resized, or AI-generated sheet):
-            # lives in the generated-image frame, scaled to its own resolution.
-            xg, yg = src.gen_coords(x[sel], y[sel])
-            factor = nv_pbr.shape[1] / max(src.image.shape[1], 1)
-            nv = sample_bilinear(nv_pbr, xg * factor, yg * factor) * 2.0 - 1.0
-        else:
-            norm_path = run_root / "view_packets" / rec.name / "normal.png"
-            if not norm_path.exists():
+                ao_geo = _geometry_ao(run_root, mesh, face, bc)
+                # Geometry AO from sparse raycasts is unreliable on dense meshes
+                # (can be near-black); only use it when it looks sane, otherwise
+                # fall back to the per-view AO channels / neutral fill.
+                if ao_geo is not None and float(ao_geo.mean()) >= 0.5:
+                    data["ao"] = ao_geo
+                    continue
+            if not stack:
+                if channel == "ao":
+                    data["ao"] = np.full(T, NEUTRAL["ao"], np.float32)
                 continue
-            nv_img = _load_rgb(norm_path).astype(np.float32) / 255.0 * 2.0 - 1.0
-            # The guide normal.png lives in clay res (e.g. 512), so sample it
-            # with clay coordinates — not generated-image coordinates.
-            nv = sample_bilinear(nv_img, x[sel], y[sel])
-        nw = (nv[:, 0:1] * right[None, :] + nv[:, 1:2] * up[None, :]
-              + nv[:, 2:3] * (-forward)[None, :])
-        nworld[sel] += w[sel][:, None] * nw
-        nsum[sel] += w[sel]
-    nlen = np.linalg.norm(nworld, axis=1, keepdims=True)
-    nlen[nlen < 1e-9] = 1.0
-    nworld = nworld / nlen
-    nworld[nsum == 0] = N[nsum == 0]
+            w = np.stack(wstack)
+            s = np.stack(stack)
+            sw = w.sum(axis=0)
+            data[channel] = np.where(sw > 0, (w * s).sum(axis=0) / np.maximum(sw, 1e-9),
+                                     float(NEUTRAL[channel]))
 
-    t_ = Tn - N * np.sum(Tn * N, axis=1, keepdims=True)
-    t_len = np.linalg.norm(t_, axis=1, keepdims=True)
-    t_len[t_len < 1e-9] = 1.0
-    t_ = t_ / t_len
-    b_ = np.cross(N, t_)
-    b_ *= np.where(np.sum(b_ * Bn, axis=1) < 0, -1.0, 1.0)[:, None]
-    nt = np.stack([np.sum(nworld * t_, axis=1), np.sum(nworld * b_, axis=1),
-                   np.sum(nworld * N, axis=1)], axis=1)
-    if rm.normal_strength != 1.0:
-        nt[:, 0] *= float(rm.normal_strength)
-        nt[:, 1] *= float(rm.normal_strength)
-    nlen2 = np.linalg.norm(nt, axis=1, keepdims=True)
-    nlen2[nlen2 < 1e-9] = 1.0
-    normal_tex = np.clip((nt / nlen2) * 0.5 + 0.5, 0, 1)
+        # User value remaps (applied to the final maps)
+        if "roughness" in data:
+            data["roughness"] = np.clip(
+                rm.roughness_min + (rm.roughness_max - rm.roughness_min) * np.clip(data["roughness"], 0, 1),
+                0, 1).astype(np.float32)
+        if "metallic" in data:
+            data["metallic"] = np.clip(
+                rm.metallic_min + (rm.metallic_max - rm.metallic_min) * np.clip(data["metallic"], 0, 1),
+                0, 1).astype(np.float32)
+        if "ao" in data and rm.ao_strength != 1.0:
+            data["ao"] = np.clip(1.0 - rm.ao_strength * (1.0 - np.clip(data["ao"], 0, 1)),
+                                 0, 1).astype(np.float32)
+
+        # ------------------------------------------------------------------ #
+        # normal → tangent space, renormalized
+        # ------------------------------------------------------------------ #
+        nworld = np.zeros((T, 3), np.float32)
+        nsum = np.zeros(T, np.float32)
+        for vi, rec in enumerate(accepted):
+            src = views_src[vi]
+            w = weights2[vi]
+            sel = w > 0
+            if not sel.any():
+                continue
+            cam = _camera_for(rec, cams)
+            right, up, forward, _c, _h = camera_frame(cam)
+            x, y, _d = project(P, cam, clay_res)
+            nv_pbr = src.channels.get("normal")
+            if isinstance(nv_pbr, np.ndarray) and nv_pbr.ndim == 3:
+                # PBR normal map (derived guide resized, or AI-generated sheet):
+                # lives in the generated-image frame, scaled to its own resolution.
+                xg, yg = src.gen_coords(x[sel], y[sel])
+                factor = nv_pbr.shape[1] / max(src.image.shape[1], 1)
+                nv = sample_bilinear(nv_pbr, xg * factor, yg * factor) * 2.0 - 1.0
+            else:
+                norm_path = run_root / "view_packets" / rec.name / "normal.png"
+                if not norm_path.exists():
+                    continue
+                nv_img = _load_rgb(norm_path).astype(np.float32) / 255.0 * 2.0 - 1.0
+                # The guide normal.png lives in clay res (e.g. 512), so sample it
+                # with clay coordinates — not generated-image coordinates.
+                nv = sample_bilinear(nv_img, x[sel], y[sel])
+            nw = (nv[:, 0:1] * right[None, :] + nv[:, 1:2] * up[None, :]
+                  + nv[:, 2:3] * (-forward)[None, :])
+            nworld[sel] += w[sel][:, None] * nw
+            nsum[sel] += w[sel]
+        nlen = np.linalg.norm(nworld, axis=1, keepdims=True)
+        nlen[nlen < 1e-9] = 1.0
+        nworld = nworld / nlen
+        nworld[nsum == 0] = N[nsum == 0]
+
+        t_ = Tn - N * np.sum(Tn * N, axis=1, keepdims=True)
+        t_len = np.linalg.norm(t_, axis=1, keepdims=True)
+        t_len[t_len < 1e-9] = 1.0
+        t_ = t_ / t_len
+        b_ = np.cross(N, t_)
+        b_ *= np.where(np.sum(b_ * Bn, axis=1) < 0, -1.0, 1.0)[:, None]
+        nt = np.stack([np.sum(nworld * t_, axis=1), np.sum(nworld * b_, axis=1),
+                       np.sum(nworld * N, axis=1)], axis=1)
+        if rm.normal_strength != 1.0:
+            nt[:, 0] *= float(rm.normal_strength)
+            nt[:, 1] *= float(rm.normal_strength)
+        nlen2 = np.linalg.norm(nt, axis=1, keepdims=True)
+        nlen2[nlen2 < 1e-9] = 1.0
+        normal_tex = np.clip((nt / nlen2) * 0.5 + 0.5, 0, 1)
 
     # ------------------------------------------------------------------ #
     # compose full atlas: observed → nearest-fill → pad ring → neutral
     # ------------------------------------------------------------------ #
-    version = (doc.bakes[-1].version + 1) if doc.bakes else 1
-    out_dir = run_root / "bake" / f"v{version}"
+    if albedo_only:
+        version = 0
+        out_dir = run_root / "preview" / "albedo"
+    else:
+        version = (doc.bakes[-1].version + 1) if doc.bakes else 1
+        out_dir = run_root / "bake" / f"v{version}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     obs_full = np.zeros((H, W), bool)
@@ -422,33 +434,36 @@ def run_bake(store, doc: RunDoc) -> BakeVersion:
         "BaseColor": "art (preserve_art)" if settings.albedo_mode.value == "preserve_art"
         else "art (delight_full)"
     }
-    ao_source = "geometry" if "ao" in data and _geometry_ao(run_root, mesh, face, bc) is not None else (
-        _channel_source(views_src, "ao") if "ao" in data else "fill")
+    ao_source = "n/a"
+    if not albedo_only:
+        ao_source = "geometry" if "ao" in data and _geometry_ao(run_root, mesh, face, bc) is not None else (
+            _channel_source(views_src, "ao") if "ao" in data else "fill")
 
-    for channel, key in (("roughness", "Roughness"), ("metallic", "Metallic"),
-                         ("height", "Height"), ("ao", "AO")):
-        if channel not in data:
-            continue
-        full = full_from_tex(data[channel], NEUTRAL[channel])
-        maps[key] = np.clip(full * 255.0 + 0.5, 0, 255).astype(np.uint8)
-        provenance[key] = ao_source if channel == "ao" else _channel_source(views_src, channel)
+        for channel, key in (("roughness", "Roughness"), ("metallic", "Metallic"),
+                             ("height", "Height"), ("ao", "AO")):
+            if channel not in data:
+                continue
+            full = full_from_tex(data[channel], NEUTRAL[channel])
+            maps[key] = np.clip(full * 255.0 + 0.5, 0, 255).astype(np.uint8)
+            provenance[key] = ao_source if channel == "ao" else _channel_source(views_src, channel)
 
-    full_n = full_from_tex(normal_tex, NEUTRAL["normal"])
-    maps["Normal"] = np.clip(full_n * 255.0 + 0.5, 0, 255).astype(np.uint8)
-    provenance["Normal"] = "geometry (view normals → tangent space)"
+        assert normal_tex is not None
+        full_n = full_from_tex(normal_tex, NEUTRAL["normal"])
+        maps["Normal"] = np.clip(full_n * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        provenance["Normal"] = "geometry (view normals → tangent space)"
 
-    # masks + coverage debug image
-    extrap_full = np.zeros((H, W), np.uint8)
-    extrap_full[unobs_island] = 255
-    save_png(out_dir / "unseen_mask.png", extrap_full)
-    cov = np.zeros((H, W, 3), np.uint8)
-    cov[:] = (30, 30, 34)
-    cnt_full = np.zeros((H, W), np.int16)
-    cnt_full[ys, xs] = np.clip(vis_count, 0, 255)
-    cov[island & (cnt_full >= 2)] = (60, 200, 90)
-    cov[island & (cnt_full == 1)] = (230, 200, 70)
-    cov[unobs_island] = (220, 70, 70)
-    save_png(out_dir / "coverage.png", cov)
+        # masks + coverage debug image
+        extrap_full = np.zeros((H, W), np.uint8)
+        extrap_full[unobs_island] = 255
+        save_png(out_dir / "unseen_mask.png", extrap_full)
+        cov = np.zeros((H, W, 3), np.uint8)
+        cov[:] = (30, 30, 34)
+        cnt_full = np.zeros((H, W), np.int16)
+        cnt_full[ys, xs] = np.clip(vis_count, 0, 255)
+        cov[island & (cnt_full >= 2)] = (60, 200, 90)
+        cov[island & (cnt_full == 1)] = (230, 200, 70)
+        cov[unobs_island] = (220, 70, 70)
+        save_png(out_dir / "coverage.png", cov)
 
     for name, img in maps.items():
         save_png(out_dir / f"{name}.png", img)
@@ -472,6 +487,21 @@ def run_bake(store, doc: RunDoc) -> BakeVersion:
         "remap": rm.model_dump(mode="json"),
         "map_provenance": provenance,
     }
+
+    atomic_write_json(out_dir / "stats.json", stats)
+    if albedo_only:
+        atomic_write_json(out_dir / "bake_recipe.json", {
+            "albedo_only": True,
+            "stats": stats,
+        })
+        return BakeVersion(
+            version=0,
+            at=_now(),
+            recipe="preview/albedo/bake_recipe.json",
+            maps={k: f"preview/albedo/{k}.png" for k in maps},
+            stats=stats,
+            source_views=[v.name for v in accepted],
+        )
 
     source_views = []
     for rec, src in zip(accepted, views_src, strict=True):

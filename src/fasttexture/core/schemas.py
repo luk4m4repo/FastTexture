@@ -25,6 +25,7 @@ class RunState(StrEnum):
     STYLE_DRAFT = "style_draft"
     NEEDS_STYLE_REVIEW = "needs_style_review"
     VIEWS = "views"
+    ALBEDO_REVIEW = "albedo_review"
     PBR = "pbr"
     PBR_REVIEW = "pbr_review"
     BAKE = "bake"
@@ -317,6 +318,7 @@ class RunDoc(BaseModel):
     bakes: list[BakeVersion] = Field(default_factory=list)
     latest_bake: int | None = None
     latest_preview_glb: str | None = None
+    albedo_preview: dict[str, Any] | None = None
     coverage: CoverageSummary | None = None
     errors: list[dict[str, Any]] = Field(default_factory=list)
     logs: list[dict[str, Any]] = Field(default_factory=list)

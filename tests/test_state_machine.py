@@ -51,7 +51,7 @@ def test_every_state_has_actions_defined():
 def test_node_topology_is_fixed_and_complete():
     ids = [n[0] for n in NODE_ORDER]
     assert ids == NODE_IDS
-    assert len(ids) == 14
+    assert len(ids) == 15
     assert ids[0] == "intake" and ids[-1] == "share"
     assert "surface_bake" in ids and "coverage_repair" in ids
 

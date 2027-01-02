@@ -34,14 +34,17 @@ def _load(path: str | Path) -> np.ndarray:
 
 
 def extract_silhouette(img: np.ndarray, bg_tol: float) -> np.ndarray:
-    """Object mask from alpha (if present) or flood-filled border background.
+    """Object mask from alpha (if present) or border connected background.
 
-    A plain colour-distance threshold punches holes in dark painted areas of
-    the object (navy hull, panel lines, shadows) because they can be close to
-    the background colour, which made registration reject accurate renders.
-    Instead, only background-like pixels *connected to the image border* are
-    treated as background; enclosed dark object pixels stay foreground.
-    Small foreground islands (watermarks/badges) are still dropped.
+    Background in AI renders is rarely perfectly flat: it can carry a subtle
+    gradient, vignette or soft contact shadow around the object.  A plain
+    colour-distance threshold to the border median then classifies that halo
+    as foreground (a huge blob instead of the object silhouette).  Instead,
+    background pixels are border-connected pixels that are (a) still within
+    ``bg_tol`` colour distance of the border colour (allows the smooth
+    gradient/shadow) AND (b) locally smooth (low colour gradient).  The
+    object's outline is a sharp edge, which acts as the barrier, so enclosed
+    dark object areas stay foreground and also stop the flood.
     """
     if img.ndim == 2:
         return img > 127
@@ -60,17 +63,35 @@ def extract_silhouette(img: np.ndarray, bg_tol: float) -> np.ndarray:
     ]).astype(np.float32)
     bg = np.median(border, axis=0)
     border_dist = np.linalg.norm(border - bg, axis=1)
-    # Background is nearly uniform; keep the tolerance tight enough that a
-    # dark object touching the border is not flooded, but above border noise.
-    p99 = float(np.percentile(border_dist, 99)) if len(border_dist) else 0.0
-    tol = max(4.0, min(float(bg_tol), 8.5, max(4.0, p99 * 2.0)))
+    # Background variation allowance: keeps the caller's tolerance but never
+    # drops below the soft shadow/gradient budget that AI renders produce.
+    bg_max = max(float(bg_tol), 20.0)
+    # tight tolerance for pixels that essentially ARE the background colour
+    # (an anti-aliased pixel next to a sharp object edge has a high local
+    # gradient but its own colour is still the background colour)
+    border_p99 = float(np.percentile(border_dist, 99)) if len(border_dist) else 0.0
+    tol_strict = max(4.0, min(float(bg_tol), 8.5, max(4.0, border_p99 * 2.0)))
 
-    dist = np.linalg.norm(rgb.astype(np.float32) - bg.astype(np.float32), axis=2)
-    candidate = dist <= tol
-
+    from scipy.ndimage import gaussian_filter
     from scipy.ndimage import label as _label
 
-    lbl, n = _label(candidate)
+    rgb_f = rgb.astype(np.float32)
+    dist = np.linalg.norm(rgb_f - bg.astype(np.float32), axis=2)
+    # local colour gradient on a lightly smoothed copy (ignores JPEG noise)
+    sm = np.stack([gaussian_filter(rgb_f[..., c], sigma=0.8) for c in range(3)], axis=-1)
+    dx = np.zeros((h, w), np.float32)
+    dy = np.zeros((h, w), np.float32)
+    dx[:, 1:] = np.linalg.norm(sm[:, 1:] - sm[:, :-1], axis=2)
+    dy[1:, :] = np.linalg.norm(sm[1:, :] - sm[:-1, :], axis=2)
+    edge = np.maximum(dx, dy)
+    border_edge = np.concatenate([
+        edge[:k].ravel(), edge[-k:].ravel(), edge[:, :k].ravel(), edge[:, -k:].ravel(),
+    ])
+    be_p99 = float(np.percentile(border_edge, 99)) if len(border_edge) else 0.0
+    edge_thr = max(3.0, min(8.0, be_p99 * 3.0 + 1.5))
+    passable = (dist <= tol_strict) | ((dist <= bg_max) & (edge <= edge_thr))
+
+    lbl, n = _label(passable)
     if n:
         edge_labels = set(np.unique(np.concatenate([lbl[0], lbl[-1], lbl[:, 0], lbl[:, -1]])))
         edge_labels.discard(0)

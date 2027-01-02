@@ -163,6 +163,11 @@ class RunStore:
             reg = [v.registration for v in doc.views if v.registration]
             node.params = {"registered": len(reg)}
             node.artifacts = [r.overlay for r in reg if r and r.overlay]
+        elif node.id == "albedo_preview":
+            ap = doc.albedo_preview or {}
+            node.artifacts = [a for a in (ap.get("map"), ap.get("glb")) if a]
+            node.params = dict(ap.get("stats") or {})
+            node.provider = doc.settings.provider
         elif node.id == "pbr":
             node.provider = doc.settings.pbr_provider.value
             node.params = {
@@ -310,7 +315,12 @@ def derive_next_action(doc: RunDoc) -> str:
             return (f"Next generates all {len(pending)} remaining view(s) in one batch — "
                     "review the set afterwards and Retry any you dislike.")
         return ("All views generated — review the set, Retry/Reject any view you want to redo, "
-                "then Next runs PBR for accepted views.")
+                "then Next bakes the Albedo Preview (BaseColor-only 3D preview, free).")
+    if s == RunState.ALBEDO_REVIEW:
+        n = sum(1 for v in doc.views if v.status == ViewStatus.ACCEPTED)
+        return (f"Albedo Preview ready — inspect the 3D model (BaseColor only, no PBR maps yet). "
+                f"If satisfied, Next computes PBR maps for {n} accepted view(s) "
+                f"({doc.settings.pbr_provider.value}); Retry/Reject a view first to change it.")
     if s == RunState.PBR:
         left = [v.name for v in doc.views if v.status == ViewStatus.ACCEPTED and not v.pbr]
         return f"Next: compute PBR maps for {len(left)} accepted view(s) ({doc.settings.pbr_provider.value})."

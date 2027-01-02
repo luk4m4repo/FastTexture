@@ -19,6 +19,7 @@ NODE_ORDER: list[tuple[str, str, str]] = [
     ("style_draft", "Style Draft", "style"),
     ("sequential_views", "Sequential Views", "views"),
     ("registration", "Registration / Acceptance", "registration"),
+    ("albedo_preview", "Albedo Preview", "albedo"),
     ("pbr", "PBR", "pbr"),
     ("pbr_acceptance", "PBR Acceptance", "pbr_acceptance"),
     ("geometry_maps", "Geometry Maps", "geometry"),
@@ -37,6 +38,7 @@ STATE_NODE: dict[RunState, str] = {
     RunState.STYLE_DRAFT: "style_draft",
     RunState.NEEDS_STYLE_REVIEW: "style_draft",
     RunState.VIEWS: "sequential_views",
+    RunState.ALBEDO_REVIEW: "albedo_preview",
     RunState.PBR: "pbr",
     RunState.PBR_REVIEW: "pbr_acceptance",
     RunState.BAKE: "surface_bake",
@@ -58,6 +60,9 @@ ACTIONS_BY_STATE: dict[RunState, set[str]] = {
     RunState.NEEDS_STYLE_REVIEW: {"approve_style", "retry", "web_jobs", "import_web"},
     RunState.VIEWS: {
         "next", "retry", "retry_all_views", "lock", "accept_view", "reject_view", "web_jobs", "import_web",
+    },
+    RunState.ALBEDO_REVIEW: {
+        "next", "retry", "retry_all_views", "lock", "accept_view", "reject_view",
     },
     RunState.PBR: {"next", "retry", "retry_all_views", "lock", "accept_view", "reject_view", "web_jobs", "import_web"},
     RunState.PBR_REVIEW: {

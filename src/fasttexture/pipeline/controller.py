@@ -330,6 +330,8 @@ class RunController:
                              "or edit art_direction.md first")
         if st == RunState.VIEWS:
             return self._views_unit(doc)
+        if st == RunState.ALBEDO_REVIEW:
+            return self._approve_albedo_into_pbr(doc)
         if st == RunState.PBR:
             return self._pbr_unit(doc)
         if st == RunState.PBR_REVIEW:
@@ -488,17 +490,76 @@ class RunController:
             msg = (f"generated {len(generated_names)} view(s): {', '.join(generated_names)} — "
                    f"{len(accepted)} accepted"
                    + (f", {len(rejected)} rejected ({', '.join(rejected)})" if rejected else "")
-                   + ". Review and Retry/Reject any view you dislike; Next runs PBR")
+                   + ". Review and Retry/Reject any view you dislike; "
+                   "Next builds the Albedo Preview (BaseColor-only 3D preview, free)")
             self.store.log(doc, msg)
             return msg
 
         if not accepted:
             raise ValidationError("no accepted views — retry rejected views or fix registration")
-        msg = f"all views resolved ({len(accepted)} accepted" + (
-            f", {len(rejected)} rejected" if rejected else "") + ") — moving to PBR"
-        doc.state = RunState.PBR
+        # All views are resolved: bake a BaseColor-only atlas + preview GLB
+        # FIRST (free) and stop for operator review before any PBR map
+        # generation — no point spending PBR tokens on a colouring you reject.
+        return self._do_albedo_preview(doc)
+
+    # ---- albedo preview (before PBR maps) -------------------------------- #
+    def _clear_albedo_preview(self, doc: RunDoc) -> None:
+        doc.albedo_preview = None
+        if doc.latest_preview_glb in {"preview/albedo.glb", None}:
+            doc.latest_preview_glb = None
+
+    def _do_albedo_preview(self, doc: RunDoc) -> str:
+        import io
+
+        from PIL import Image
+
+        from ..bake import run_bake
+        from ..geometry.glb import glb_from_mesh_packet
+
+        events.append_event(self.dir, "progress", {"stage": "albedo_preview", "run_id": self.run_id})
+        self.store.log(doc, "Baking Albedo Preview (BaseColor only, free)…")
+        bake = run_bake(self.store, doc, albedo_only=True)
+        base_rel = bake.maps["BaseColor"]
+        base_path = self.dir / base_rel
+        if not base_path.exists():
+            raise ValidationError("albedo preview bake produced no BaseColor atlas")
+        # Neutral matte metallic-roughness so the preview shows the ALBEDO
+        # colours/patterns only (no PBR maps have been generated yet).
+        mr = io.BytesIO()
+        Image.new("RGB", (2, 2), (255, 140, 0)).save(mr, format="PNG")
+        glb_rel = "preview/albedo.glb"
+        glb_from_mesh_packet(
+            self.dir / "geometry" / "mesh_packet.npz",
+            self.dir / glb_rel,
+            base_color_png=base_path.read_bytes(),
+            metallic_roughness_png=mr.getvalue(),
+            name=doc.asset.name,
+        )
+        doc.albedo_preview = {
+            "map": base_rel,
+            "glb": glb_rel,
+            "at": _now(),
+            "stats": {
+                "observed_frac": bake.stats.get("observed_frac"),
+                "outlier_frac": bake.stats.get("outlier_frac"),
+                "per_view_texels": bake.stats.get("per_view_texels"),
+            },
+        }
+        doc.latest_preview_glb = glb_rel
+        doc.state = RunState.ALBEDO_REVIEW
+        obs = bake.stats.get("observed_frac", 0)
+        msg = (f"Albedo preview ready (BaseColor only, observed {obs * 100:.1f}%) — "
+               "inspect the 3D model; if satisfied, Next computes PBR maps "
+               f"({doc.settings.pbr_provider.value})")
         self.store.log(doc, msg)
         return msg
+
+    def _approve_albedo_into_pbr(self, doc: RunDoc) -> str:
+        accepted = [v.name for v in doc.views if v.status == ViewStatus.ACCEPTED]
+        doc.state = RunState.PBR
+        self.store.log(doc, "albedo preview approved — generating PBR maps")
+        msg = self._pbr_unit(doc)
+        return f"albedo approved ({len(accepted)} view(s)) — {msg}"
 
     def _choose_next_view(self, doc: RunDoc, pending: list[ViewRecord]) -> ViewRecord:
         accepted = [v for v in doc.views if v.status == ViewStatus.ACCEPTED]
@@ -884,16 +945,16 @@ class RunController:
         return f"view {view} rejected" + (f" ({note})" if note else "")
 
     def _maybe_advance_views(self, doc: RunDoc) -> None:
+        # Views changed → any existing albedo preview is outdated. Keep the
+        # run in VIEWS; Next rebuilds the free Albedo Preview with the updated
+        # accepted set (still before PBR map generation).
+        if doc.state == RunState.ALBEDO_REVIEW:
+            self._clear_albedo_preview(doc)
+            doc.state = RunState.VIEWS
         if doc.state != RunState.VIEWS:
             return
-        unresolved = any(v.status in {ViewStatus.PENDING, ViewStatus.STALE,
-                                      ViewStatus.GENERATING, ViewStatus.GENERATED,
-                                      ViewStatus.NEEDS_REVIEW, ViewStatus.FAILED}
-                         for v in doc.views)
-        if unresolved:
-            return
-        if any(v.status == ViewStatus.ACCEPTED for v in doc.views):
-            doc.state = RunState.PBR
+        # No automatic transition to PBR: the next Next (VIEWS) bakes the
+        # albedo-only preview and pauses in ALBEDO_REVIEW for inspection.
 
     # ---- web jobs --------------------------------------------------------- #
     def _web_jobs(self, doc: RunDoc) -> str:
@@ -963,6 +1024,7 @@ class RunController:
             v.updated_at = now
         doc.latest_bake = None
         doc.latest_preview_glb = None
+        doc.albedo_preview = None
         doc.coverage = None
         doc.share = None
         doc.stale_nodes = []
@@ -1093,6 +1155,7 @@ class RunController:
             doc.bakes = []
             doc.latest_bake = None
             doc.latest_preview_glb = None
+            doc.albedo_preview = None
             doc.coverage = None
             doc.share = None
             doc.errors = []
@@ -1134,6 +1197,7 @@ class RunController:
         doc.bakes = []
         doc.latest_bake = None
         doc.latest_preview_glb = None
+        doc.albedo_preview = None
         doc.coverage = None
         doc.share = None
         doc.errors = []
@@ -1173,9 +1237,10 @@ class RunController:
             rec.note = note or "retry requested"
             rec.updated_at = _now()
             self.store.mark_stale(doc, ["surface_bake"])
+            self._clear_albedo_preview(doc)
             if doc.state in {RunState.PBR, RunState.PBR_REVIEW, RunState.BAKE,
                              RunState.COVERAGE, RunState.PACKAGE, RunState.SHARE,
-                             RunState.DONE}:
+                             RunState.DONE, RunState.ALBEDO_REVIEW}:
                 doc.state = RunState.VIEWS
             self.store.log(doc, f"retrying view {view}"
                                 + (f": {note}" if note else "") + "…")
@@ -1194,9 +1259,10 @@ class RunController:
                 rec.status = ViewStatus.PENDING
                 rec.error = None
         if failed:
+            self._clear_albedo_preview(doc)
             if doc.state in {RunState.PBR, RunState.PBR_REVIEW, RunState.BAKE,
                              RunState.COVERAGE, RunState.PACKAGE, RunState.SHARE,
-                             RunState.DONE}:
+                             RunState.DONE, RunState.ALBEDO_REVIEW}:
                 doc.state = RunState.VIEWS
             self.store.log(doc, f"retry: reset {len(failed)} failed view(s)")
             return f"reset {len(failed)} failed view(s) — run next"
@@ -1207,6 +1273,7 @@ class RunController:
                 "style_draft": RunState.STYLE_DRAFT,
                 "sequential_views": RunState.VIEWS,
                 "registration": RunState.VIEWS,
+                "albedo_preview": RunState.VIEWS,
                 "pbr": RunState.PBR,
                 "pbr_acceptance": RunState.PBR_REVIEW,
                 "surface_bake": RunState.BAKE,
@@ -1250,6 +1317,7 @@ class RunController:
             rec.updated_at = _now()
             count += 1
         self.store.mark_stale(doc, ["surface_bake"])
+        self._clear_albedo_preview(doc)
         doc.state = RunState.VIEWS
         self.store.log(doc, f"retry all: reset {count} view(s)"
                             + (f" ({skipped} locked skipped)" if skipped else ""))
@@ -1261,7 +1329,7 @@ class RunController:
     @staticmethod
     def _resume_state(doc: RunDoc) -> RunState:
         if any(v.status == ViewStatus.ACCEPTED and not v.pbr for v in doc.views):
-            return RunState.PBR
+            return RunState.ALBEDO_REVIEW if doc.albedo_preview else RunState.VIEWS
         if any(v.status == ViewStatus.ACCEPTED and v.pbr and not v.pbr.accepted
                for v in doc.views):
             return RunState.PBR_REVIEW

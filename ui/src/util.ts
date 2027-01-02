@@ -103,7 +103,9 @@ export function nextStepLabel(run: Run | null | undefined): string {
     case 'views':
       return pending > 0
         ? `Next — Generate ${pending} view${pending === 1 ? '' : 's'}`
-        : `Next — Run PBR (${accepted})`;
+        : `Next — Albedo preview (${accepted})`;
+    case 'albedo_review':
+      return 'Next — Compute PBR maps';
     case 'pbr':
       return 'Next — Compute PBR';
     case 'pbr_review': {

@@ -115,10 +115,11 @@ Providers with a single-reference limit (e.g. FLUX Kontext, custom endpoints) au
 2. **Next — Prepare geometry:** clay guides, cameras and clay 3D preview (free).
 3. **Next — Generate look sheet:** one image defining palette/materials. Inspect it; retry if needed.
 4. **Next — Generate all views:** every view generated in one batch with live SSE logs. Review in **Views** / **Gallery**: retry, reject or accept individual views; registration overlays show alignment. **Retry all views** redoes the set.
-5. **Next — Compute PBR:** pick `derived`, `image` or `fal` and toggle which maps to generate in the PBR node. Changing provider or maps invalidates cached PBR.
-6. **PBR Acceptance:** review cloud PBR thumbnails per view; accept, reject (→ derived) or retry; then Next.
-7. **Next — Bake:** 1024² atlas by default, free and repeatable. Tune maps live in **3D model → Map remap**, then **Apply & re-bake maps**.
-8. **Next — Coverage → Package → Share:** exports the GLB, textures, manifest, contact sheet and static share report. Use **Iterations** and **Gallery** to inspect everything.
+5. **Next — Albedo Preview:** free BaseColor-only bake shown on the 3D model (`preview/albedo.glb`, neutral matte material). Inspect colouring, motifs and seams here **before** any PBR map generation — Retry/Reject views or edit art direction and Next rebuilds the preview for free; when satisfied, Next proceeds.
+6. **Next — Compute PBR:** pick `derived`, `image` or `fal` and toggle which maps to generate in the PBR node. Changing provider or maps invalidates cached PBR.
+7. **PBR Acceptance:** review cloud PBR thumbnails per view; accept, reject (→ derived) or retry; then Next.
+8. **Next — Bake:** 1024² atlas by default, free and repeatable. Tune maps live in **3D model → Map remap**, then **Apply & re-bake maps**.
+9. **Next — Coverage → Package → Share:** exports the GLB, textures, manifest, contact sheet and static share report. Use **Iterations** and **Gallery** to inspect everything.
 
 **Result:** final exports live in the run folder:
 

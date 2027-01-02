@@ -58,10 +58,10 @@ def _run_to_pbr_state(workspace: Path, sample_assets) -> RunController:
     ctrl = RunController(run_id)
     for _ in range(60):
         doc = ctrl.load()
-        if doc.state == RunState.PBR:
+        if doc.state == RunState.ALBEDO_REVIEW:
             return ctrl
         ctrl.action("next")
-    raise AssertionError("run never reached the PBR state")
+    raise AssertionError("run never reached the Albedo Preview state")
 
 
 def test_crash_mid_pbr_resumes_at_unfinished_view(workspace: Path, sample_assets,
